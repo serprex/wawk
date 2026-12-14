@@ -30,11 +30,19 @@ export default async function load(write = (fd, bytes) => fs.writeSync(fd, bytes
 	};
 	const { instance } = await WebAssembly.instantiate(wasm, {
 		host: {
+			// a failed write, such as EPIPE or a full disk, is an error, so the exit status is 2
 			write(fd, ptr, len) {
 				const p = pipes.get(fd);
-				if (p) p.chunks.push(bytes(ptr, len).slice());
-				else if (fd <= 2) write(fd, bytes(ptr, len).slice());
-				else fs.writeSync(fd, bytes(ptr, len));
+				try {
+					if (p) p.chunks.push(bytes(ptr, len).slice());
+					else if (fd <= 2) write(fd, bytes(ptr, len).slice());
+					else fs.writeSync(fd, bytes(ptr, len));
+				} catch (e) {
+					try {
+						fs.writeSync(2, `wawk: write error: ${e.code ?? e.message}\n`);
+					} catch {}
+					throw new Fail();
+				}
 			},
 			// wasm has written the error, unwind out of it
 			fail() {

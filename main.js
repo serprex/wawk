@@ -4,15 +4,24 @@
 import fs from 'node:fs';
 import load from './wawk.js';
 
-const usage = () => {
-	console.error("usage: wawk [-F fs] [-v var=value] ['program' | -f progfile ...] [file ...]");
+const die = msg => {
+	console.error('wawk: ' + msg);
 	process.exit(2);
 };
+const usage = () => die("usage: wawk [-F fs] [-v var=value] ['program' | -f progfile ...] [file ...]");
 const args = process.argv.slice(2);
 let ast = false, dump = null, fs_ = null;
 const vars = [], progs = [];
-// an option's value is the rest of its arg, or the next arg
-const optval = a => (a.length > 2 ? a.slice(2) : args.length ? args.shift() : usage());
+// an option's value is the rest of its arg, or the next arg. missing is the error when there's neither
+const optval = (a, missing) => (a.length > 2 ? a.slice(2) : args.length ? args.shift() : die(missing));
+// -f - is the program from stdin
+const readprog = f => {
+	try {
+		return fs.readFileSync(f === '-' ? 0 : f);
+	} catch {
+		die(`can't open file ${f}`);
+	}
+};
 while (args.length) {
 	const a = args[0];
 	if (a === '--') {
@@ -23,10 +32,13 @@ while (args.length) {
 	args.shift();
 	if (a === '--ast') ast = true;
 	else if (a === '--dump') dump = args.length ? args.shift() : usage();
-	else if (a.startsWith('-F')) fs_ = optval(a);
-	else if (a.startsWith('-v')) vars.push(optval(a));
-	else if (a.startsWith('-f')) progs.push(fs.readFileSync(optval(a)));
-	else usage();
+	else if (a.startsWith('-F')) {
+		fs_ = optval(a, 'no field separator');
+		// -F t is a tab, as in onetrue-awk & gawk
+		if (fs_ === 't') fs_ = '\t';
+	} else if (a.startsWith('-v')) vars.push(optval(a, '-v wants var=value'));
+	else if (a.startsWith('-f')) progs.push(readprog(optval(a, 'no program filename')));
+	else die(`unknown option ${a}`);
 }
 let src;
 if (progs.length) src = Buffer.concat(progs.flatMap((p, i) => (i ? [Buffer.from('\n'), p] : [p])));

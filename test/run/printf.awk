@@ -8,7 +8,7 @@ BEGIN {
 	printf "%s %s %s\n", 1/3, 1e20, 0.1+0.2
 	printf "%d %s|%c|%5c|\n", "12abc", "x", "yz", 66
 	printf "%*d|%-*d|%.*f|%*d\n", 5, 1, 4, 2, 2, 3.14159, -4, 7
-	printf "missing: %s|%d|%c|\n"
+	printf "%a|%A|%.0a|%#.0a|%010a|%.2a|%a\n", 42, 1/3, 1.5, 1, -1.5, 1/3, 4.9e-324
 	x = sprintf("%3s|%-3s|", "a", "b"); print x, length(x)
 	CONVFMT = "%.2f"; x = 3.14159; y = x ""; print y, x
 	OFMT = "%.2f"; print x, 17, 1e6

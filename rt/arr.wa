@@ -5,14 +5,11 @@
 
 # FNV-1a
 func hashb s:&bytes -> i32
-	local h:i32 local i:i32
+	local h:i32 i:i32
 	-2128831035 =h
-	loop $l
-		i s array.len i32.lt_s if
-			h s i array.get_u bytes i32.xor 16777619 i32.mul =h
-			inc i
-			br $l
-		end
+	while i s array.len i32.lt_s do
+		h s i array.get_u bytes i32.xor 16777619 i32.mul =h
+		inc i
 	end
 	h
 end
@@ -20,7 +17,7 @@ end
 # entry of key s, its hash being h, or -1. When it's -1 aslot is the empty slot where it would go
 global aslot mut i32
 func afind a:&arr s:&bytes h:i32 -> i32
-	local idx:?ints local m:i32 local i:i32 local e:i32 local k:?bytes
+	local idx:?ints m:i32 i:i32 e:i32 k:?bytes
 	a struct.get arr idx =idx
 	idx ref.is_null if -1 return end
 	idx array.len 1 i32.sub =m
@@ -31,7 +28,7 @@ func afind a:&arr s:&bytes h:i32 -> i32
 			e 1 i32.sub =e
 			a struct.get arr hs e array.get ints h i32.eq if
 				a struct.get arr ks e array.get blist =k
-				k ref.is_null i32.eqz if
+				k nonnull if
 					k s sameb if e return end
 				end
 			end
@@ -45,18 +42,15 @@ end
 
 # makes room for one more entry, dropping deleted ones when it has to move them
 func aroom a:&arr
-	local cap:i32 local n:i32 local ks:?blist local vs:?vals local hs:?ints local idx:?ints
-	local i:i32 local j:i32 local m:i32 local h:i32 local k:?bytes
-	a struct.get arr ks ref.is_null i32.eqz if
+	local cap:i32 n:i32 ks:?blist vs:?vals hs:?ints idx:?ints
+	local i:i32 j:i32 m:i32 h:i32 k:?bytes
+	a struct.get arr ks nonnull if
 		a struct.get arr n a struct.get arr ks array.len i32.lt_s if return end
 	end
 	# a power of 2 at least twice live, so slot numbers can wrap with an and
 	8 =cap
-	loop $c
-		cap a struct.get arr live 2 i32.mul i32.lt_s if
-			cap 2 i32.mul =cap
-			br $c
-		end
+	while cap a struct.get arr live 2 i32.mul i32.lt_s do
+		cap 2 i32.mul =cap
 	end
 	cap array.new_default blist =ks
 	cap array.new_default vals =vs
@@ -64,27 +58,21 @@ func aroom a:&arr
 	cap 2 i32.mul array.new_default ints =idx
 	cap 2 i32.mul 1 i32.sub =m
 	a struct.get arr n =n
-	loop $l
-		i n i32.lt_s if
-			a struct.get arr ks i array.get blist =k
-			k ref.is_null i32.eqz if
-				ks j k array.set blist
-				vs j a struct.get arr vs i array.get vals array.set vals
-				a struct.get arr hs i array.get ints =h
-				hs j h array.set ints
-				h m i32.and =h
-				loop $p
-					idx h array.get ints if
-						h 1 i32.add m i32.and =h
-						br $p
-					end
-				end
-				idx h j 1 i32.add array.set ints
-				inc j
+	while i n i32.lt_s do
+		a struct.get arr ks i array.get blist =k
+		k nonnull if
+			ks j k array.set blist
+			vs j a struct.get arr vs i array.get vals array.set vals
+			a struct.get arr hs i array.get ints =h
+			hs j h array.set ints
+			h m i32.and =h
+			while idx h array.get ints do
+				h 1 i32.add m i32.and =h
 			end
-			inc i
-			br $l
+			idx h j 1 i32.add array.set ints
+			inc j
 		end
+		inc i
 	end
 	a ks struct.set arr ks
 	a vs struct.set arr vs
@@ -118,7 +106,7 @@ end
 
 # a[k], which makes it when it isn't there
 func aget av:?val k:?val -> ?val
-	local a:&arr local s:&bytes local h:i32 local e:i32
+	local a:&arr s:&bytes h:i32 e:i32
 	av ref.cast &arr =a
 	k tostr =s
 	s hashb =h
@@ -130,7 +118,7 @@ func aget av:?val k:?val -> ?val
 end
 
 func aset av:?val k:?val v:?val
-	local a:&arr local s:&bytes local h:i32 local e:i32
+	local a:&arr s:&bytes h:i32 e:i32
 	av ref.cast &arr =a
 	k tostr =s
 	s hashb =h
@@ -152,7 +140,7 @@ end
 
 # delete a[k]
 func adel av:?val k:?val
-	local a:&arr local s:&bytes local e:i32
+	local a:&arr s:&bytes e:i32
 	av ref.cast &arr =a
 	k tostr =s
 	a s s hashb afind =e
@@ -167,19 +155,16 @@ func aclr av:?val av ref.cast &arr aclear end
 
 # the keys, for for (k in a): taken before the loop, so changes to a in it don't change what it visits
 func akeys av:?val -> &vals
-	local a:&arr local r:&vals local i:i32 local j:i32 local k:?bytes
+	local a:&arr r:&vals i:i32 j:i32 k:?bytes
 	av ref.cast &arr =a
 	a struct.get arr live array.new_default vals =r
-	loop $l
-		i a struct.get arr n i32.lt_s if
-			a struct.get arr ks i array.get blist =k
-			k ref.is_null i32.eqz if
-				r j k ref.as_non_null struct.new str array.set vals
-				inc j
-			end
-			inc i
-			br $l
+	while i a struct.get arr n i32.lt_s do
+		a struct.get arr ks i array.get blist =k
+		k nonnull if
+			r j k ref.as_non_null struct.new str array.set vals
+			inc j
 		end
+		inc i
 	end
 	r
 end

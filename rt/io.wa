@@ -32,12 +32,9 @@ end
 func flush
 	local i:i32
 	outlen i32.eqz if return end
-	loop $l
-		i outlen i32.lt_s if
-			i out i array.get_u bytes i32.store8
-			inc i
-			br $l
-		end
+	while i outlen i32.lt_s do
+		i out i array.get_u bytes i32.store8
+		inc i
 	end
 	outfd 0 outlen hostwrite
 	0 =outlen
@@ -51,12 +48,9 @@ end
 
 func puts s:?bytes
 	local i:i32
-	loop $l
-		i s array.len i32.lt_s if
-			s i array.get_u bytes putc
-			inc i
-			br $l
-		end
+	while i s array.len i32.lt_s do
+		s i array.get_u bytes putc
+		inc i
 	end
 end
 
@@ -71,18 +65,15 @@ end
 
 # s in quotes, with " \ newline & tab escaped
 func putquoted s:?bytes
-	local i:i32 local c:i32
+	local i:i32 c:i32
 	'"' putc
-	loop $l
-		i s array.len i32.lt_s if
-			s i array.get_u bytes =c
-			c '"' i32.eq c '\\' i32.eq i32.or if '\\' putc end
-			c '\n' i32.eq if '\\' putc 'n' =c end
-			c '\t' i32.eq if '\\' putc 't' =c end
-			c putc
-			inc i
-			br $l
-		end
+	while i s array.len i32.lt_s do
+		s i array.get_u bytes =c
+		c '"' i32.eq c '\\' i32.eq i32.or if '\\' putc end
+		c '\n' i32.eq if '\\' putc 'n' =c end
+		c '\t' i32.eq if '\\' putc 't' =c end
+		c putc
+		inc i
 	end
 	'"' putc
 end
@@ -90,18 +81,15 @@ end
 # where word k of a space separated table starts
 func wordat tab:?bytes k:i32 -> i32
 	local i:i32
-	loop $l
-		k if
-			tab i array.get_u bytes ' ' i32.eq if dec k end
-			inc i
-			br $l
-		end
+	while k do
+		tab i array.get_u bytes ' ' i32.eq if dec k end
+		inc i
 	end
 	i
 end
 
 func putword tab:?bytes k:i32
-	local i:i32 local c:i32
+	local i:i32 c:i32
 	tab k wordat =i
 	block $done
 		loop $l
@@ -176,28 +164,22 @@ import func hostenv "host" "env" -> i32
 
 # copy n bytes of s to memory at 0, growing it when needed
 func memput s:?bytes n:i32
-	local i:i32 local need:i32
+	local i:i32 need:i32
 	n 65535 i32.add 16 i32.shr_u memory.size i32.sub =need
 	need 0 i32.gt_s if need memory.grow drop end
-	loop $l
-		i n i32.lt_s if
-			i s i array.get_u bytes i32.store8
-			inc i
-			br $l
-		end
+	while i n i32.lt_s do
+		i s i array.get_u bytes i32.store8
+		inc i
 	end
 end
 
 # n bytes from memory at 0
 func frommem n:i32 -> &bytes
-	local i:i32 local r:&bytes
+	local i:i32 r:&bytes
 	n array.new_default bytes =r
-	loop $l
-		i n i32.lt_s if
-			r i i i32.load8_u array.set bytes
-			inc i
-			br $l
-		end
+	while i n i32.lt_s do
+		r i i i32.load8_u array.set bytes
+		inc i
 	end
 	r
 end

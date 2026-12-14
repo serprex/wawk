@@ -95,6 +95,8 @@ Ops with no `$label` use numbers for depth. On top of those:
 - `=x` sets local or global x, `:=x` tees local x
 - `local x:i32 y:?node` declares locals, anywhere in a function
 - `block $l -> i32`, `loop $l`, `if -> i32 i32`, `block type=NAME`: label & block type are optional
+- `else cond then .. end` is else if: `then` is an if that takes up the rest of the else, & its `end` also ends the outer if
+- `while $l cond do .. end` is a loop that runs while cond is true: `loop $l cond if .. br $l end end`. `$l` is optional, `br $l` in the body goes round again
 - `br_table $a,$b,$default`
 - `ref.cast &T` / `ref.cast ?T`, same for `ref.test`, `br_on_cast $l ?eq &T`
 - `select.t type` is typed select

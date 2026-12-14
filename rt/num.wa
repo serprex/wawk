@@ -12,14 +12,14 @@ func byteat s:?bytes i:i32 n:i32 -> i32
 end
 
 func skipdigits s:?bytes i:i32 n:i32 -> i32
-	loop $l s i n byteat isdigit if inc i br $l end end
+	while s i n byteat isdigit do inc i end
 	i
 end
 
 # Where the decimal number at s[from] ends, or -1 if there's none there:
 # digits, maybe a . & more digits (a digit at least), then maybe e, a sign & digits
 func scannum s:?bytes from:i32 n:i32 -> i32
-	local i:i32 local j:i32 local c:i32
+	local i:i32 j:i32 c:i32
 	s from n skipdigits =i
 	s i n byteat '.' i32.eq if s i 1 i32.add n skipdigits =i end
 	i from i32.sub i32.eqz if -1 return end
@@ -47,8 +47,8 @@ global sdn mut i32
 global de mut i32
 
 func strtod s:?bytes from:i32 to:i32 -> f64
-	local i:i32 local c:i32 local dot:i32 local x:i32 local neg:i32 local sticky:i32
-	local m:i64 local k:i32 local z:f64
+	local i:i32 c:i32 dot:i32 x:i32 neg:i32 sticky:i32
+	local m:i64 k:i32 z:f64
 	from =i
 	0 =sdn
 	0 =de
@@ -88,13 +88,10 @@ func strtod s:?bytes from:i32 to:i32 -> f64
 		else
 			c '+' i32.eq if inc i end
 		end
-		loop $l
-			i to i32.lt_s if
-				x 10 i32.mul s i array.get_u bytes '0' i32.sub i32.add =x
-				x 99999 i32.gt_s if 99999 =x end
-				inc i
-				br $l
-			end
+		while i to i32.lt_s do
+			x 10 i32.mul s i array.get_u bytes '0' i32.sub i32.add =x
+			x 99999 i32.gt_s if 99999 =x end
+			inc i
 		end
 		neg if 0 x i32.sub =x end
 		de x i32.add =de
@@ -120,12 +117,9 @@ func strtod s:?bytes from:i32 to:i32 -> f64
 	# the first 19 digits
 	sdn 19 i32.lt_s if -> i32 sdn else 19 end =k
 	0 =i
-	loop $l
-		i k i32.lt_s if
-			m i64.const 10 i64.mul sd i array.get_u bytes i64.extend_i32_u i64.add =m
-			inc i
-			br $l
-		end
+	while i k i32.lt_s do
+		m i64.const 10 i64.mul sd i array.get_u bytes i64.extend_i32_u i64.add =m
+		inc i
 	end
 	# below 10^15 & 10^22 both are exact, so one multiply or divide rounds right
 	sdn 16 i32.lt_s de 22 i32.le_s i32.and de -22 i32.ge_s i32.and if
@@ -143,16 +137,13 @@ global by &ints = 192 array.new_default ints end
 
 # a = a * k + c, k & c taken as unsigned. Gives a's new length
 func bmuladd a:&ints n:i32 k:i32 c:i32 -> i32
-	local i:i32 local t:i64 local cc:i64
+	local i:i32 t:i64 cc:i64
 	c i64.extend_i32_u =cc
-	loop $l
-		i n i32.lt_s if
-			a i array.get ints i64.extend_i32_u k i64.extend_i32_u i64.mul cc i64.add =t
-			a i t i32.wrap_i64 array.set ints
-			t i64.const 32 i64.shr_u =cc
-			inc i
-			br $l
-		end
+	while i n i32.lt_s do
+		a i array.get ints i64.extend_i32_u k i64.extend_i32_u i64.mul cc i64.add =t
+		a i t i32.wrap_i64 array.set ints
+		t i64.const 32 i64.shr_u =cc
+		inc i
 	end
 	cc i64.eqz if n return end
 	a n cc i32.wrap_i64 array.set ints
@@ -162,39 +153,30 @@ end
 # a = a * b^e
 func bmulpow a:&ints n:i32 b:i32 e:i32 -> i32
 	local k:i32
-	loop $l
-		e 0 i32.gt_s if
-			1 =k
-			loop $m
-				e 0 i32.gt_s k -1 b i32.div_u i32.le_u i32.and if
-					k b i32.mul =k
-					dec e
-					br $m
-				end
-			end
-			a n k 0 bmuladd =n
-			br $l
+	while e 0 i32.gt_s do
+		1 =k
+		while e 0 i32.gt_s k -1 b i32.div_u i32.le_u i32.and do
+			k b i32.mul =k
+			dec e
 		end
+		a n k 0 bmuladd =n
 	end
 	n
 end
 
 # -1, 0 or 1 as a is less than, equal to or more than b
 func bcmp a:&ints n:i32 b:&ints m:i32 -> i32
-	local x:i32 local y:i32
+	local x:i32 y:i32
 	loop $l n if a n 1 i32.sub array.get ints i32.eqz if dec n br $l end end end
 	loop $l m if b m 1 i32.sub array.get ints i32.eqz if dec m br $l end end end
 	n m i32.lt_s if -1 return end
 	n m i32.gt_s if 1 return end
-	loop $l
-		n if
-			dec n
-			a n array.get ints =x
-			b n array.get ints =y
-			x y i32.lt_u if -1 return end
-			x y i32.gt_u if 1 return end
-			br $l
-		end
+	while n do
+		dec n
+		a n array.get ints =x
+		b n array.get ints =y
+		x y i32.lt_u if -1 return end
+		x y i32.gt_u if 1 return end
 	end
 	0
 end
@@ -212,8 +194,8 @@ end
 
 # how sd * 10^de compares with the point halfway between the doubles with bits lo & lo+1
 func cmpmid lo:i64 -> i32
-	local ml:i64 local el:i32 local mh:i64 local eh:i32 local k:i32 local i:i32 local j:i32
-	local c:i32 local p:i32 local xn:i32 local yn:i32
+	local ml:i64 el:i32 mh:i64 eh:i32 k:i32 i:i32 j:i32
+	local c:i32 p:i32 xn:i32 yn:i32
 	lo fsplit =ml
 	fe =el
 	lo i64.const 1 i64.add fsplit =mh
@@ -226,23 +208,17 @@ func cmpmid lo:i64 -> i32
 	by 1 ml i64.const 32 i64.shr_u i32.wrap_i64 array.set ints
 	2 =yn
 	# sd in 9 digit pieces
-	loop $l
-		i sdn i32.lt_s if
-			0 =c
-			1 =p
-			i 9 i32.add =j
-			j sdn i32.gt_s if sdn =j end
-			loop $d
-				i j i32.lt_s if
-					c 10 i32.mul sd i array.get_u bytes i32.add =c
-					p 10 i32.mul =p
-					inc i
-					br $d
-				end
-			end
-			bx xn p c bmuladd =xn
-			br $l
+	while i sdn i32.lt_s do
+		0 =c
+		1 =p
+		i 9 i32.add =j
+		j sdn i32.gt_s if sdn =j end
+		while i j i32.lt_s do
+			c 10 i32.mul sd i array.get_u bytes i32.add =c
+			p 10 i32.mul =p
+			inc i
 		end
+		bx xn p c bmuladd =xn
 	end
 	de 0 i32.ge_s if
 		bx xn 10 de bmulpow =xn
@@ -259,7 +235,7 @@ end
 
 # the double nearest sd * 10^de, from z, an estimate a few steps off at most
 func nearest z:f64 -> f64
-	local b:i64 local c:i32
+	local b:i64 c:i32
 	z i64.reinterpret_f64 =b
 	# inf: start from the biggest double
 	b i64.const 0x7ff0000000000000 i64.ge_s if i64.const 0x7fefffffffffffff =b end
@@ -286,19 +262,13 @@ func nearest z:f64 -> f64
 end
 
 func scale10 x:f64 e:i32 -> f64
-	loop $l
-		e 22 i32.gt_s if
-			x 1e22 f64.mul =x
-			e 22 i32.sub =e
-			br $l
-		end
+	while e 22 i32.gt_s do
+		x 1e22 f64.mul =x
+		e 22 i32.sub =e
 	end
-	loop $l
-		e -22 i32.lt_s if
-			x 1e22 f64.div =x
-			e 22 i32.add =e
-			br $l
-		end
+	while e -22 i32.lt_s do
+		x 1e22 f64.div =x
+		e 22 i32.add =e
 	end
 	e 0 i32.lt_s if x 0 e i32.sub pow10 f64.div return end
 	x e pow10 f64.mul
@@ -307,12 +277,9 @@ end
 func pow10 e:i32 -> f64
 	local r:f64
 	1.0 =r
-	loop $l
-		e if
-			r 10.0 f64.mul =r
-			dec e
-			br $l
-		end
+	while e do
+		r 10.0 f64.mul =r
+		dec e
 	end
 	r
 end
@@ -321,14 +288,19 @@ end
 # numv gets the number, 0 if there's none. Gives where the number ends, or -1
 global numv mut f64
 func numprefix s:?bytes -> i32
-	local i:i32 local n:i32 local e:i32 local c:i32 local neg:i32
+	local i:i32 n:i32 e:i32 c:i32 neg:i32
 	0.0 =numv
 	s array.len =n
-	loop $l s i n byteat isspace if inc i br $l end end
+	while s i n byteat isspace do inc i end
 	s i n byteat =c
 	c '-' i32.eq c '+' i32.eq i32.or if
 		c '-' i32.eq =neg
 		inc i
+		# only with a sign, as onetrue-awk & gawk do
+		s i n infnan if
+			neg if numv f64.neg =numv end
+			i 3 i32.add return
+		end
 	end
 	s i n scannum =e
 	e 0 i32.lt_s if -1 return end
@@ -336,13 +308,31 @@ func numprefix s:?bytes -> i32
 	neg if numv f64.neg =numv end
 	e
 end
+# 1 when s[i] on is inf or nan in any case, then a blank or the end. numv gets it
+func infnan s:?bytes i:i32 n:i32 -> i32
+	local a:i32 b:i32 c:i32 d:i32
+	s i n byteat 32 i32.or =a
+	s i 1 i32.add n byteat 32 i32.or =b
+	s i 2 i32.add n byteat 32 i32.or =c
+	s i 3 i32.add n byteat =d
+	d -1 i32.ne d isspace i32.eqz i32.and if 0 return end
+	a 'i' i32.eq b 'n' i32.eq i32.and c 'f' i32.eq i32.and if
+		i64.const 0x7ff0000000000000 f64.reinterpret_i64 =numv
+		1 return
+	end
+	a 'n' i32.eq b 'a' i32.eq i32.and c 'n' i32.eq i32.and if
+		i64.const 0x7ff8000000000000 f64.reinterpret_i64 =numv
+		1 return
+	end
+	0
+end
 # 1 when all of s is a number, with blanks around it allowed. numv gets it
 func looknum s:?bytes -> i32
-	local i:i32 local n:i32
+	local i:i32 n:i32
 	s numprefix =i
 	i 0 i32.lt_s if 0 return end
 	s array.len =n
-	loop $l s i n byteat isspace if inc i br $l end end
+	while s i n byteat isspace do inc i end
 	i n i32.eq
 end
 
@@ -351,7 +341,7 @@ macro esc ch v { c @ch i32.eq if @v return end }
 # The byte for the escape \c, c being s[i]. Sets escend past the escape.
 # -1 for backslash newline, which is dropped
 func escbyte s:?bytes i:i32 n:i32 -> i32
-	local c:i32 local v:i32 local k:i32
+	local c:i32 v:i32 k:i32
 	s i array.get_u bytes =c
 	i 1 i32.add =escend
 	esc 'n' 10
@@ -366,13 +356,10 @@ func escbyte s:?bytes i:i32 n:i32 -> i32
 	c '0' i32.sub 8 i32.lt_u if
 		c '0' i32.sub =v
 		1 =k
-		loop $l
-			k 3 i32.lt_s s escend n byteat '0' i32.sub 8 i32.lt_u i32.and if
-				v 8 i32.mul s escend array.get_u bytes '0' i32.sub i32.add =v
-				inc escend
-				inc k
-				br $l
-			end
+		while k 3 i32.lt_s s escend n byteat '0' i32.sub 8 i32.lt_u i32.and do
+			v 8 i32.mul s escend array.get_u bytes '0' i32.sub i32.add =v
+			inc escend
+			inc k
 		end
 		v 255 i32.and return
 	end
@@ -402,20 +389,17 @@ end
 
 # s with its escapes turned into bytes, as in a string literal
 func unesc s:?bytes -> &bytes
-	local i:i32 local n:i32 local c:i32
+	local i:i32 n:i32 c:i32
 	0 =sblen
 	s array.len =n
-	loop $l
-		i n i32.lt_s if
-			s i array.get_u bytes =c
-			inc i
-			c '\\' i32.eq i n i32.lt_s i32.and if
-				s i n escbyte =c
-				escend =i
-			end
-			c 0 i32.ge_s if c sbput end
-			br $l
+	while i n i32.lt_s do
+		s i array.get_u bytes =c
+		inc i
+		c '\\' i32.eq i n i32.lt_s i32.and if
+			s i n escbyte =c
+			escend =i
 		end
+		c 0 i32.ge_s if c sbput end
 	end
 	sbtake
 end

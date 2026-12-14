@@ -6,19 +6,16 @@
 func dump
 	local n:?node
 	prog struct.get node a =n
-	loop $l
-		n ref.is_null i32.eqz if
-			n dumpnode
-			'\n' putc
-			get n next =n
-			br $l
-		end
+	while n nonnull do
+		n dumpnode
+		'\n' putc
+		get n next =n
 	end
 	flush
 end
 
 func dumpnode n:?node
-	local i:i32 local c:i32
+	local i:i32 c:i32
 	n ref.is_null if
 		'_' putc
 		return
@@ -50,13 +47,10 @@ end
 
 func dumplist n:?node
 	'(' putc
-	loop $l
-		n ref.is_null i32.eqz if
-			n dumpnode
-			get n next =n
-			n ref.is_null i32.eqz if ' ' putc end
-			br $l
-		end
+	while n nonnull do
+		n dumpnode
+		get n next =n
+		n nonnull if ' ' putc end
 	end
 	')' putc
 end

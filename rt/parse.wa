@@ -12,10 +12,10 @@ func expect t:i32
 	advance
 end
 func optnl
-	loop $l is T_NEWLINE if advance br $l end end
+	while is T_NEWLINE do advance end
 end
 func skipterms
-	loop $l is T_NEWLINE is T_SEMI i32.or if advance br $l end end
+	while is T_NEWLINE is T_SEMI i32.or do advance end
 end
 
 func mknode k:i32 -> &node
@@ -50,7 +50,7 @@ end
 
 # program: items split by newlines & ;
 func program -> ?node
-	local n:?node local head:?node local tail:?node local it:?node
+	local n:?node head:?node tail:?node it:?node
 	N_PROGRAM mknode =n
 	advance
 	skipterms
@@ -68,7 +68,7 @@ func program -> ?node
 end
 
 func item -> ?node
-	local n:?node local p:?node
+	local n:?node p:?node
 	is T_FUNCTION if funcdef return end
 	is T_BEGIN is T_END i32.or if
 		is T_BEGIN if -> i32 N_BEGIN else N_END end mknode =n
@@ -100,7 +100,7 @@ end
 
 # function name(params) { body }
 func funcdef -> ?node
-	local n:?node local head:?node local tail:?node local p:?node
+	local n:?node head:?node tail:?node p:?node
 	advance
 	is T_NAME is T_FUNC_NAME i32.or i32.eqz if unexpected end
 	N_FUNC mknode =n
@@ -142,14 +142,14 @@ end
 
 # statements up to a }
 func stmtlist -> ?node
-	local head:?node local tail:?node local s:?node
+	local head:?node tail:?node s:?node
 	block $done
 		loop $l
 			skipterms
 			is T_RBRACE br_if $done
 			is T_EOF if unexpected end
 			stmt =s
-			s ref.is_null i32.eqz if push head tail s end
+			s nonnull if push head tail s end
 			br $l
 		end
 	end
@@ -230,7 +230,7 @@ end
 
 # for (init; cond; step) or for (var in array). The latter parses as an in expression first
 func forstmt -> ?node
-	local n:?node local first:?node
+	local n:?node first:?node
 	advance
 	T_LPAREN expect
 	is T_SEMI i32.eqz if forpart =first end
@@ -293,7 +293,7 @@ func leaf k:i32 -> ?node
 end
 
 func deletestmt -> ?node
-	local n:?node local save:i32
+	local n:?node save:i32
 	N_DELETE mknode =n
 	advance
 	is T_NAME i32.eqz if unexpected end
@@ -311,7 +311,7 @@ end
 
 # print args [> >> | dest]. print (a, b) is 2 args, the group is unwrapped
 func printstmt -> ?node
-	local n:?node local g:?node local save:i32
+	local n:?node g:?node save:i32
 	is T_PRINT if -> i32 N_PRINT else N_PRINTF end mknode =n
 	advance
 	nogt =save
@@ -320,9 +320,9 @@ func printstmt -> ?node
 		set n a exprlist
 	end
 	get n a =g
-	g ref.is_null i32.eqz if
+	g nonnull if
 		g struct.get node next ref.is_null get g kind N_GROUP i32.eq i32.and if
-			g struct.get node a struct.get node next ref.is_null i32.eqz if
+			g struct.get node a struct.get node next nonnull if
 				set n a { g struct.get node a }
 			end
 		end
@@ -339,7 +339,7 @@ end
 
 # expr, expr..
 func exprlist -> ?node
-	local head:?node local tail:?node local e:?node
+	local head:?node tail:?node e:?node
 	loop $l
 		expr =e
 		push head tail e
@@ -358,7 +358,7 @@ end
 
 # assignment, right to left
 func expr -> ?node
-	local l:?node local n:?node
+	local l:?node n:?node
 	ternary =l
 	tok isassignop l islvalue i32.and if
 		N_ASSIGN mknode =n
@@ -372,7 +372,7 @@ func expr -> ?node
 end
 
 func ternary -> ?node
-	local c:?node local n:?node
+	local c:?node n:?node
 	orexpr =c
 	is T_QUEST if
 		N_COND mknode =n
@@ -392,13 +392,10 @@ end
 func orexpr -> ?node
 	local l:?node
 	andexpr =l
-	loop $l
-		is T_OR if
-			advance
-			optnl
-			N_BINARY T_OR l andexpr mkbin =l
-			br $l
-		end
+	while is T_OR do
+		advance
+		optnl
+		N_BINARY T_OR l andexpr mkbin =l
 	end
 	l
 end
@@ -406,31 +403,25 @@ end
 func andexpr -> ?node
 	local l:?node
 	inexpr =l
-	loop $l
-		is T_AND if
-			advance
-			optnl
-			N_BINARY T_AND l inexpr mkbin =l
-			br $l
-		end
+	while is T_AND do
+		advance
+		optnl
+		N_BINARY T_AND l inexpr mkbin =l
 	end
 	l
 end
 
 # subs in array, subs being one expr or a group (a, b)
 func inexpr -> ?node
-	local l:?node local n:?node
+	local l:?node n:?node
 	matchexpr =l
-	loop $l
-		is T_IN if
-			advance
-			is T_NAME i32.eqz if unexpected end
-			N_IN mknode =n
-			set n a { l subsof }
-			set n b mkvar
-			n =l
-			br $l
-		end
+	while is T_IN do
+		advance
+		is T_NAME i32.eqz if unexpected end
+		N_IN mknode =n
+		set n a { l subsof }
+		set n b mkvar
+		n =l
 	end
 	l
 end
@@ -440,7 +431,7 @@ func subsof e:?node -> ?node
 end
 
 func matchexpr -> ?node
-	local l:?node local t:i32
+	local l:?node t:i32
 	relexpr =l
 	loop $l
 		tok =t
@@ -456,7 +447,7 @@ end
 # comparisons, & cmd | getline [var]. a < b < c is an error, as comparisons don't chain.
 # What follows cmd | getline x still joins it: cmd | getline x y is (cmd | getline x) y
 func relexpr -> ?node
-	local l:?node local n:?node local t:i32 local cmp:i32
+	local l:?node n:?node t:i32 cmp:i32
 	concatexpr =l
 	loop $l
 		tok =t
@@ -481,11 +472,12 @@ func relexpr -> ?node
 	l
 end
 
-# tokens that can start the right side of a concatenation
+# tokens that can start the right side of a concatenation. ! can, as in $1 !$2 (POSIX grammar);
+# - & + can't, as there they're subtraction & addition
 func startsconcat t:i32 -> i32
 	t T_NUMBER i32.eq t T_STRING i32.eq i32.or t T_NAME i32.eq i32.or t T_FUNC_NAME i32.eq i32.or
 	t T_BUILTIN i32.eq i32.or t T_DOLLAR i32.eq i32.or t T_LPAREN i32.eq i32.or
-	t T_INCR i32.eq i32.or t T_DECR i32.eq i32.or
+	t T_INCR i32.eq i32.or t T_DECR i32.eq i32.or t T_NOT i32.eq i32.or
 end
 
 func concatexpr -> ?node
@@ -493,11 +485,8 @@ func concatexpr -> ?node
 end
 # the rest of a concatenation, with l already parsed
 func concatrest l:?node -> ?node
-	loop $l
-		tok startsconcat if
-			N_CONCAT 0 l additive mkbin =l
-			br $l
-		end
+	while tok startsconcat do
+		N_CONCAT 0 l additive mkbin =l
 	end
 	l
 end
@@ -535,7 +524,7 @@ func mulrest l:?node -> ?node
 end
 
 func unary -> ?node
-	local n:?node local t:i32
+	local n:?node t:i32
 	tok =t
 	t T_NOT i32.eq t T_SUB i32.eq i32.or t T_ADD i32.eq i32.or if
 		N_UNARY mknode =n
@@ -559,7 +548,7 @@ func power -> ?node
 end
 
 func postfix -> ?node
-	local n:?node local e:?node local t:i32
+	local n:?node e:?node t:i32
 	tok =t
 	t T_INCR i32.eq t T_DECR i32.eq i32.or if
 		N_PRE mknode =n
@@ -595,7 +584,7 @@ end
 
 # name, name[subs] or $expr
 func lvalue -> ?node
-	local n:?node local v:?node local save:i32
+	local n:?node v:?node save:i32
 	is T_DOLLAR if
 		N_FIELD mknode =n
 		advance
@@ -620,7 +609,7 @@ end
 
 # what $ applies to: $i++ is ($i)++, $++i is $(++i), $-1 is $(-1)
 func dollarop -> ?node
-	local n:?node local t:i32
+	local n:?node t:i32
 	tok =t
 	t T_INCR i32.eq t T_DECR i32.eq i32.or if
 		N_PRE mknode =n
@@ -640,7 +629,7 @@ func dollarop -> ?node
 end
 # after a sign, $ takes the whole operand: $+i++ is $(+(i++)), not ($+i)++
 func dollarun -> ?node
-	local n:?node local t:i32
+	local n:?node t:i32
 	tok =t
 	t T_SUB i32.eq t T_ADD i32.eq i32.or t T_NOT i32.eq i32.or if
 		N_UNARY mknode =n
@@ -665,7 +654,7 @@ func callargs n:?node
 end
 
 func primary -> ?node
-	local n:?node local t:i32 local save:i32
+	local n:?node t:i32 save:i32
 	tok =t
 	t T_NUMBER i32.eq if
 		N_NUM mknode =n

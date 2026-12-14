@@ -70,6 +70,7 @@ global nodetab mut ?bytes
 
 macro inc v { @v 1 i32.add =@v }
 macro dec v { @v 1 i32.sub =@v }
+macro nonnull { ref.is_null i32.eqz }
 # node fields
 macro get n f { @n struct.get node @f }
 macro set n f v { @n @v struct.set node @f }

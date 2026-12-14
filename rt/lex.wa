@@ -42,7 +42,7 @@ func sbtake -> &bytes sb 0 sblen slice end
 
 # index of the word in tab matching src[from..from+len), or -1
 func wordidx tab:?bytes from:i32 len:i32 -> i32
-	local i:i32 local j:i32 local k:i32 local n:i32
+	local i:i32 j:i32 k:i32 n:i32
 	tab array.len =n
 	block $done
 		loop $w
@@ -68,18 +68,15 @@ func wordidx tab:?bytes from:i32 len:i32 -> i32
 end
 func sameas tab:?bytes at:i32 from:i32 len:i32 -> i32
 	local i:i32
-	loop $l
-		i len i32.lt_s if
-			tab at i i32.add array.get_u bytes src from i i32.add array.get_u bytes i32.ne if 0 return end
-			inc i
-			br $l
-		end
+	while i len i32.lt_s do
+		tab at i i32.add array.get_u bytes src from i i32.add array.get_u bytes i32.ne if 0 return end
+		inc i
 	end
 	1
 end
 
 func lex0 -> i32
-	local c:i32 local start:i32
+	local c:i32 start:i32
 	# blanks, backslash newline & comments
 	loop $l
 		peekc =c
@@ -131,8 +128,8 @@ func lexnum start:i32 -> i32
 end
 
 func lexword start:i32 -> i32
-	local k:i32 local len:i32
-	loop $l peekc isalnum if inc pos br $l end end
+	local k:i32 len:i32
+	while peekc isalnum do inc pos end
 	pos start i32.sub =len
 	src start len slice =tokstr
 	kwtab start len wordidx =k
@@ -249,7 +246,7 @@ macro op2 ch ch2 k { c @ch i32.eq d @ch2 i32.eq i32.and if inc pos @k return end
 
 # operators, pos past c
 func lexop c:i32 -> i32
-	local d:i32 local j:i32 local k:i32
+	local d:i32 j:i32 k:i32
 	peekc =d
 	op1 '{' T_LBRACE
 	op1 '}' T_RBRACE
@@ -301,14 +298,11 @@ func lexop c:i32 -> i32
 	# | getline is one token, so the parser can give it the precedence it has
 	c '|' i32.eq if
 		pos =j
-		loop $l
-			j charat ' ' i32.eq j charat '\t' i32.eq i32.or if
-				inc j
-				br $l
-			end
+		while j charat ' ' i32.eq j charat '\t' i32.eq i32.or do
+			inc j
 		end
 		j =k
-		loop $l k charat isalnum if inc k br $l end end
+		while k charat isalnum do inc k end
 		kwtab j k j i32.sub wordidx T_GETLINE T_BEGIN i32.sub i32.eq if
 			k =pos
 			T_PGETLINE return

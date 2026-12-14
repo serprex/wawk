@@ -50,7 +50,7 @@ end
 
 # -1, 0 or 1 as a is less than, equal to or more than b
 func cmp a:?val b:?val -> i32
-	local x:f64 local y:f64
+	local x:f64 y:f64
 	a isnumv b isnumv i32.and if
 		a tonum =x
 		b tonum =y
@@ -62,25 +62,22 @@ func cmp a:?val b:?val -> i32
 end
 
 func bytescmp a:&bytes b:&bytes -> i32
-	local i:i32 local n:i32 local c:i32 local d:i32
+	local i:i32 n:i32 c:i32 d:i32
 	a array.len =n
 	b array.len n i32.lt_s if b array.len =n end
-	loop $l
-		i n i32.lt_s if
-			a i array.get_u bytes =c
-			b i array.get_u bytes =d
-			c d i32.lt_u if -1 return end
-			c d i32.gt_u if 1 return end
-			inc i
-			br $l
-		end
+	while i n i32.lt_s do
+		a i array.get_u bytes =c
+		b i array.get_u bytes =d
+		c d i32.lt_u if -1 return end
+		c d i32.gt_u if 1 return end
+		inc i
 	end
 	a array.len b array.len i32.lt_s if -1 return end
 	a array.len b array.len i32.gt_s
 end
 
 func concat a:?val b:?val -> ?val
-	local x:&bytes local y:&bytes local r:&bytes
+	local x:&bytes y:&bytes r:&bytes
 	a tostr =x
 	b tostr =y
 	x array.len y array.len i32.add array.new_default bytes =r

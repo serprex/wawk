@@ -824,14 +824,59 @@ function datalen(x,   i) {
 # Code. Pass A calls this with enc 0 to step over it, which only needs the syntax.
 # Pass B calls it with enc 1, once all names are known
 
-function body(enc,   t, d, lbl, k, ops, n, i, a, x, y) {
+# lbl[d] is the label of the block at depth d, els[d] says it's an if past its else.
+# kd[d] marks blocks made by the shorthands below: "then" is an if whose end also ends the if it's in,
+# "while" a loop waiting for its do, "loop" one that's had it, "do" the if in it, whose end loops back
+function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y) {
 	d = 0
 	while (1) {
 		t = tk()
 		if (t == "end") {
+			if (d && kd[d] == "while") die("while without do")
+			if (d && kd[d] == "do") {
+				# br to the loop, then end the if, leaving the loop's end to below
+				b(12); b(1); b(11)
+				kd[d] = ""
+				d--
+			}
 			b(11)
 			if (d == 0) return
+			while (kd[d] == "then") { kd[d] = ""; els[d] = 0; d--; b(11) }
+			els[d] = 0
+			kd[d] = ""
 			d--
+			continue
+		}
+		if (t == "else") {
+			if (kd[d] == "do") die("else in a do")
+			els[d] = 1
+		}
+		# cond then: an if that's the rest of an else, sharing its end
+		if (t == "then") {
+			if (!els[d]) die("then outside an else")
+			b(4)
+			x = ""
+			if (peek() ~ /^\$/) x = tk()
+			blocktype(enc)
+			lbl[++d] = x
+			kd[d] = "then"
+			continue
+		}
+		# while $l cond do .. end: a loop that runs its body while cond is true
+		if (t == "while") {
+			b(3); b(64)
+			x = ""
+			if (peek() ~ /^\$/) x = tk()
+			lbl[++d] = x
+			kd[d] = "while"
+			continue
+		}
+		if (t == "do") {
+			if (kd[d] != "while") die("do without while")
+			kd[d] = "loop"
+			b(4); b(64)
+			lbl[++d] = ""
+			kd[d] = "do"
 			continue
 		}
 		if (t == "local") {

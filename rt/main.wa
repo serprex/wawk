@@ -19,7 +19,7 @@ include "file.wa"
 # what generated code imports, see comp.wa
 header imp {
 	konst mknum tonum tobool concat cmp field setfield specget specset
-	printval printvals printofs printors rtexit rtnext unw fdiv fmod fpow
+	printval printvals printofs printors rtexit rtnext rtnextfile unw fdiv fmod fpow
 	fsin fcos fatan2 fexp flog brand bsrand
 	bsprintf bprintf blength bsubstr bindex btolower btoupper
 	aget aset ain adel aclr akeys alen
@@ -64,12 +64,9 @@ func parse len:i32 -> i32
 	local i:i32
 	len array.new_default bytes =src
 	len =srclen
-	loop $l
-		i len i32.lt_s if
-			src i i i32.load8_u array.set bytes
-			inc i
-			br $l
-		end
+	while i len i32.lt_s do
+		src i i i32.load8_u array.set bytes
+		inc i
 	end
 	0 =pos
 	1 =line
