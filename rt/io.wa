@@ -173,6 +173,14 @@ func memput s:?bytes n:i32
 	end
 end
 
+# a new array twice as long as b, starting with b's first n bytes
+func grow b:?bytes n:i32 -> &bytes
+	local nb:&bytes
+	b array.len 2 i32.mul array.new_default bytes =nb
+	nb 0 b 0 n array.copy bytes bytes
+	nb
+end
+
 # n bytes from memory at 0
 func frommem n:i32 -> &bytes
 	local i:i32 r:&bytes

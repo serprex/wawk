@@ -152,28 +152,17 @@ end
 # Scratch locals, taken & given back in stack order
 global ntf mut i32
 global ntv mut i32
-func newf -> i32
-	ntf NTMP i32.ge_s if rterr "expression too deep" end
-	ntf lbase i32.add
-	inc ntf
-end
-func newv -> i32
-	ntv NTMP i32.ge_s if rterr "expression too deep" end
-	ntv NTMP i32.add lbase i32.add
-	inc ntv
-end
 global nti mut i32
 global ntk mut i32
-func newi -> i32
-	nti NTMP i32.ge_s if rterr "expression too deep" end
-	nti NTMP 2 i32.mul i32.add lbase i32.add
-	inc nti
+# scratch local n of the kind'th group: each group has NTMP of them, after lbase
+func newt n:i32 kind:i32 -> i32
+	n NTMP i32.ge_s if rterr "expression too deep" end
+	kind NTMP i32.mul n i32.add lbase i32.add
 end
-func newk -> i32
-	ntk NTMP i32.ge_s if rterr "expression too deep" end
-	ntk NTMP 3 i32.mul i32.add lbase i32.add
-	inc ntk
-end
+func newf -> i32 ntf 0 newt inc ntf end
+func newv -> i32 ntv 1 newt inc ntv end
+func newi -> i32 nti 2 newt inc nti end
+func newk -> i32 ntk 3 newt inc ntk end
 func freef dec ntf end
 # whether scratch local t is an i32, which is how an element's t from lprep with ref is told apart
 func isref t:i32 -> i32 t lbase NTMP 2 i32.mul i32.add i32.sub NTMP i32.lt_u end
@@ -326,10 +315,7 @@ end
 
 # error at v's line: msg, then v's name in quotes
 func nameerr v:?node msg:?bytes
-	errbegin
-	say "source line "
-	get v line putint
-	say ": "
+	v errat
 	msg puts
 	' ' putc
 	get v str putquoted
@@ -367,42 +353,37 @@ end
 func names1 n:?node
 	local k:i32 a:?node
 	get n kind =k
-	k N_FUNC i32.eq if
+	switch k
+	case N_FUNC
 		N_FUNC =curfn
 		n =curf
 		get n b names
 		0 =curfn
 		return
-	end
-	k N_VAR i32.eq if
+	case N_VAR
 		n V_SCALAR use
 		return
-	end
-	k N_INDEX i32.eq k N_DELETE i32.eq i32.or if
+	case N_INDEX case N_DELETE
 		get n a V_ARRAY use
 		get n b names
 		return
-	end
-	k N_IN i32.eq if
+	case N_IN
 		get n a names
 		get n b V_ARRAY use
 		return
-	end
-	k N_FORIN i32.eq if
+	case N_FORIN
 		get n a V_SCALAR use
 		get n b V_ARRAY use
 		get n c names
 		return
-	end
-	k N_CALL i32.eq if
+	case N_CALL
 		get n a =a
 		while a nonnull do
 			get a kind N_VAR i32.ne if a names1 end
 			get a next =a
 		end
 		return
-	end
-	k N_BUILTIN i32.eq if
+	case N_BUILTIN
 		get n a =a
 		get n op B_SPLIT i32.eq if
 			a nonnull if
@@ -478,20 +459,21 @@ func unify n:?node
 end
 
 # Errors, at the node's source line
-func comperr n:?node msg:?bytes
+# starts an error at n's source line
+func errat n:?node
 	errbegin
 	say "source line "
 	get n line putint
 	say ": "
+end
+func comperr n:?node msg:?bytes
+	n errat
 	msg puts
 	errend
 end
 func unsupported n:?node
 	local i:i32 c:i32
-	errbegin
-	say "source line "
-	get n line putint
-	say ": "
+	n errat
 	get n kind N_BUILTIN i32.eq if
 		bitab get n op putword
 	else
@@ -551,26 +533,23 @@ func cnat n:?node want:i32 -> i32
 	local k:i32 op:i32 t:i32
 	get n kind =k
 	get n op =op
-	k N_NUM i32.eq if
+	switch k
+	case N_NUM
 		get n num efconst
 		K_NUM return
-	end
-	k N_STR i32.eq if
+	case N_STR
 		get n str addkonst econst
 		imp_konst ecall
 		K_VAL return
-	end
-	k N_GROUP i32.eq if
+	case N_GROUP
 		get n a struct.get node next nonnull if n cerr "a list in ( ) only goes before in" end
 		get n a want cnat return
-	end
-	k N_VAR i32.eq k N_FIELD i32.eq i32.or k N_INDEX i32.eq i32.or if
+	case N_VAR case N_FIELD case N_INDEX
 		n -1 lget
 		K_VAL return
-	end
-	k N_ASSIGN i32.eq if n want cassign return end
-	k N_PRE i32.eq k N_POST i32.eq i32.or if n want cincr return end
-	k N_COND i32.eq if
+	case N_ASSIGN n want cassign return
+	case N_PRE case N_POST n want cincr return
+	case N_COND
 		want =t
 		want K_NONE i32.eq if K_NONE =t end
 		get n a K_BOOL cx
@@ -582,8 +561,7 @@ func cnat n:?node want:i32 -> i32
 		get n c t cx
 		eend
 		t return
-	end
-	k N_UNARY i32.eq if
+	case N_UNARY
 		op T_NOT i32.eq if
 			get n a K_BOOL cx
 			W_I32_EQZ e1
@@ -592,31 +570,28 @@ func cnat n:?node want:i32 -> i32
 		get n a K_NUM cx
 		op T_SUB i32.eq if W_F64_NEG e1 end
 		K_NUM return
-	end
-	k N_CONCAT i32.eq if
+	case N_CONCAT
 		get n a K_VAL cx
 		get n b K_VAL cx
 		imp_concat ecall
 		K_VAL return
-	end
-	k N_BINARY i32.eq if n cbinary return end
-	k N_IN i32.eq if
+	case N_BINARY n cbinary return
+	case N_IN
 		get n b carr
 		get n a ckey
 		imp_ain ecall
 		K_BOOL return
-	end
 	# /re/ alone is $0 ~ /re/
-	k N_REGEX i32.eq if
+	case N_REGEX
 		0.0 efconst
 		imp_field ecall
 		n 1 crx
 		imp_rmatch ecall
 		K_BOOL return
+	case N_BUILTIN n cbuiltin return
+	case N_CALL n ccall return
+	case N_GETLINE n cgetline return
 	end
-	k N_BUILTIN i32.eq if n cbuiltin return end
-	k N_CALL i32.eq if n ccall return end
-	k N_GETLINE i32.eq if n cgetline return end
 	n unsupported
 	unreachable
 end
@@ -685,10 +660,7 @@ func argcount n:?node lo:i32 hi:i32
 	local k:i32
 	get n a listlen =k
 	k lo i32.lt_s k hi i32.gt_s i32.or if
-		errbegin
-		say "source line "
-		get n line putint
-		say ": "
+		n errat
 		bitab get n op putword
 		say " takes "
 		lo putint
@@ -705,7 +677,8 @@ func cbuiltin n:?node -> i32
 	local op:i32 a:?node
 	get n op =op
 	get n a =a
-	op B_LENGTH i32.eq if
+	switch op
+	case B_LENGTH
 		n 0 1 argcount
 		a nonnull if
 			a isarray if
@@ -722,8 +695,7 @@ func cbuiltin n:?node -> i32
 		end
 		imp_blength ecall
 		K_NUM return
-	end
-	op B_SUBSTR i32.eq if
+	case B_SUBSTR
 		n 2 3 argcount
 		a K_VAL cx
 		get a next =a
@@ -736,34 +708,29 @@ func cbuiltin n:?node -> i32
 		end
 		imp_bsubstr ecall
 		K_VAL return
-	end
-	op B_INDEX i32.eq if
+	case B_INDEX
 		n 2 2 argcount
 		a K_VAL cx
 		get a next K_VAL cx
 		imp_bindex ecall
 		K_NUM return
-	end
-	op B_TOLOWER i32.eq op B_TOUPPER i32.eq i32.or if
+	case B_TOLOWER case B_TOUPPER
 		n 1 1 argcount
 		a K_VAL cx
 		op B_TOLOWER i32.eq if -> i32 imp_btolower else imp_btoupper end ecall
 		K_VAL return
-	end
-	op B_INT i32.eq if
+	case B_INT
 		n 1 1 argcount
 		a K_NUM cx
 		W_F64_TRUNC e1
 		K_NUM return
-	end
-	op B_SQRT i32.eq if
+	case B_SQRT
 		n 1 1 argcount
 		a K_NUM cx
 		W_F64_SQRT e1
 		K_NUM return
-	end
 	# one number in, one out
-	op B_SIN i32.eq op B_COS i32.eq i32.or op B_EXP i32.eq i32.or op B_LOG i32.eq i32.or if
+	case B_SIN case B_COS case B_EXP case B_LOG
 		n 1 1 argcount
 		a K_NUM cx
 		imp_fsin imp_fcos imp_fexp imp_flog
@@ -771,20 +738,17 @@ func cbuiltin n:?node -> i32
 		op B_COS i32.eq select
 		op B_SIN i32.eq select ecall
 		K_NUM return
-	end
-	op B_ATAN2 i32.eq if
+	case B_ATAN2
 		n 2 2 argcount
 		a K_NUM cx
 		get a next K_NUM cx
 		imp_fatan2 ecall
 		K_NUM return
-	end
-	op B_RAND i32.eq if
+	case B_RAND
 		n 0 0 argcount
 		imp_brand ecall
 		K_NUM return
-	end
-	op B_SRAND i32.eq if
+	case B_SRAND
 		n 0 1 argcount
 		a ref.is_null if
 			0.0 efconst
@@ -795,8 +759,7 @@ func cbuiltin n:?node -> i32
 		end
 		imp_bsrand ecall
 		K_NUM return
-	end
-	op B_SPLIT i32.eq if
+	case B_SPLIT
 		n 2 3 argcount
 		a K_VAL cx
 		get a next carr
@@ -819,32 +782,27 @@ func cbuiltin n:?node -> i32
 		a K_VAL cx
 		imp_bsplit ecall
 		K_NUM return
-	end
-	op B_MATCH i32.eq if
+	case B_MATCH
 		n 2 2 argcount
 		a K_VAL cx
 		get a next 0 crx
 		imp_bmatch ecall
 		K_NUM return
-	end
-	op B_SUB i32.eq op B_GSUB i32.eq i32.or if
+	case B_SUB case B_GSUB
 		n 2 3 argcount
 		n csub
 		K_NUM return
-	end
-	op B_SPRINTF i32.eq if
+	case B_SPRINTF
 		n 1 1000000 argcount
 		a carray
 		imp_bsprintf ecall
 		K_VAL return
-	end
-	op B_SYSTEM i32.eq op B_CLOSE i32.eq i32.or if
+	case B_SYSTEM case B_CLOSE
 		n 1 1 argcount
 		a K_VAL cx
 		op B_SYSTEM i32.eq if -> i32 imp_bsystem else imp_bclose end ecall
 		K_NUM return
-	end
-	op B_FFLUSH i32.eq if
+	case B_FFLUSH
 		n 0 1 argcount
 		a ref.is_null if
 			enull
@@ -957,12 +915,14 @@ end
 
 # compare op for a token: f64 ops start at 0x61 & i32 ones at 0x46, eq ne lt gt le ge
 func cmpidx t:i32 -> i32
-	t T_EQ i32.eq if 0 return end
-	t T_NE i32.eq if 1 return end
-	t T_LT i32.eq if 2 return end
-	t T_GT i32.eq if 3 return end
-	t T_LE i32.eq if 4 return end
-	t T_GE i32.eq if 5 return end
+	switch t
+	case T_EQ 0 return
+	case T_NE 1 return
+	case T_LT 2 return
+	case T_GT 3 return
+	case T_LE 4 return
+	case T_GE 5 return
+	end
 	-1
 end
 
@@ -1287,18 +1247,18 @@ func cstmt n:?node
 	local k:i32 b:i32 c:i32 top:i32 t:i32
 	n ref.is_null if return end
 	get n kind =k
-	k N_BLOCK i32.eq if get n a cstmts return end
-	k N_EXPR i32.eq if get n a K_NONE cx return end
-	k N_PRINT i32.eq if n cprint return end
-	k N_PRINTF i32.eq if
+	switch k
+	case N_BLOCK get n a cstmts return
+	case N_EXPR get n a K_NONE cx return
+	case N_PRINT n cprint return
+	case N_PRINTF
 		n credir =t
 		get n a carray
 		n t predir
 		imp_bprintf ecall
 		n t pdone
 		return
-	end
-	k N_IF i32.eq if
+	case N_IF
 		get n a K_BOOL cx
 		W_IF eopen drop
 		get n b cstmt
@@ -1308,8 +1268,7 @@ func cstmt n:?node
 		end
 		eend
 		return
-	end
-	k N_WHILE i32.eq if
+	case N_WHILE
 		W_BLOCK eopen =b
 		W_LOOP eopen =c
 		get n a K_BOOL cx
@@ -1320,8 +1279,7 @@ func cstmt n:?node
 		eend
 		eend
 		return
-	end
-	k N_DO i32.eq if
+	case N_DO
 		W_BLOCK eopen =b
 		W_LOOP eopen =top
 		W_BLOCK eopen =c
@@ -1332,8 +1290,7 @@ func cstmt n:?node
 		eend
 		eend
 		return
-	end
-	k N_FOR i32.eq if
+	case N_FOR
 		get n a cforpart
 		W_BLOCK eopen =b
 		W_LOOP eopen =top
@@ -1350,18 +1307,15 @@ func cstmt n:?node
 		eend
 		eend
 		return
-	end
-	k N_BREAK i32.eq if
+	case N_BREAK
 		brkl i32.eqz if n cerr "break outside a loop" end
 		W_BR brkl ebr
 		return
-	end
-	k N_CONTINUE i32.eq if
+	case N_CONTINUE
 		contl i32.eqz if n cerr "continue outside a loop" end
 		W_BR contl ebr
 		return
-	end
-	k N_NEXT i32.eq if
+	case N_NEXT
 		infunc if
 			imp_rtnext ecall
 			enull
@@ -1371,24 +1325,21 @@ func cstmt n:?node
 		curfn N_MAIN i32.ne if n cerr "next in BEGIN or END" end
 		W_RETURN e1
 		return
-	end
 	# nextfile closes the current input, then returns from main as next does.
 	# Not in functions, as in onetrue-awk
-	k N_NEXTFILE i32.eq if
+	case N_NEXTFILE
 		infunc if n cerr "nextfile is illegal inside a function" end
 		curfn N_BEGIN i32.eq if n cerr "illegal break, continue, next or nextfile from BEGIN" end
 		curfn N_END i32.eq if n cerr "illegal break, continue, next or nextfile from END" end
 		imp_rtnextfile ecall
 		W_RETURN e1
 		return
-	end
-	k N_RETURN i32.eq if
+	case N_RETURN
 		infunc i32.eqz if n cerr "return outside a function" end
 		get n a ref.is_null if enull else get n a K_VAL cx end
 		W_RETURN e1
 		return
-	end
-	k N_DELETE i32.eq if
+	case N_DELETE
 		get n a carr
 		get n b ref.is_null if
 			imp_aclr ecall
@@ -1397,9 +1348,8 @@ func cstmt n:?node
 		get n b ckey
 		imp_adel ecall
 		return
-	end
-	k N_FORIN i32.eq if n cforin return end
-	k N_EXIT i32.eq if
+	case N_FORIN n cforin return
+	case N_EXIT
 		get n a ref.is_null if
 			0 econst
 			W_REF_NULL e1

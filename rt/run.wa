@@ -617,16 +617,14 @@ end
 
 # moves s's unused bytes to the start of its buffer & reads more after them. Gives how far they moved
 func fillin s:&strm -> i32
-	local sh:i32 n:i32 len:i32 buf:&bytes nb:&bytes
+	local sh:i32 n:i32 len:i32 buf:&bytes
 	s struct.get strm pos =sh
 	s struct.get strm buf =buf
 	s struct.get strm len sh i32.sub =len
 	buf 0 buf sh len array.copy bytes bytes
 	s 0 struct.set strm pos
 	len 4096 i32.add buf array.len i32.gt_s if
-		buf array.len 2 i32.mul array.new_default bytes =nb
-		nb 0 buf 0 len array.copy bytes bytes
-		nb =buf
+		buf len grow =buf
 		s buf struct.set strm buf
 	end
 	s struct.get strm fd 0 4096 hostread =n

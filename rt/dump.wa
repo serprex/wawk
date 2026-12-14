@@ -56,28 +56,26 @@ func dumplist n:?node
 end
 
 func dumpfield c:i32 n:?node
-	c 'o' i32.eq if
+	switch c
+	case 'o'
 		get n op if toknames get n op putword else '_' putc end
 		return
-	end
-	c 'f' i32.eq if
+	case 'f'
 		bitab get n op putword
 		return
-	end
-	c 's' i32.eq if
+	case 's'
 		get n str putquoted
 		return
-	end
-	c 'S' i32.eq if
+	case 'S'
 		get n str puts
 		return
+	case 'a' get n a dumpnode return
+	case 'b' get n b dumpnode return
+	case 'c' get n c dumpnode return
+	case 'd' get n d dumpnode return
+	case 'A' get n a dumplist return
+	case 'B' get n b dumplist return
+	case 'C' get n c dumplist return
 	end
-	c 'a' i32.eq if get n a dumpnode return end
-	c 'b' i32.eq if get n b dumpnode return end
-	c 'c' i32.eq if get n c dumpnode return end
-	c 'd' i32.eq if get n d dumpnode return end
-	c 'A' i32.eq if get n a dumplist return end
-	c 'B' i32.eq if get n b dumplist return end
-	c 'C' i32.eq if get n c dumplist return end
 	unreachable
 end

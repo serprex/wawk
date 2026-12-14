@@ -656,27 +656,25 @@ end
 func primary -> ?node
 	local n:?node t:i32 save:i32
 	tok =t
-	t T_NUMBER i32.eq if
+	switch t
+	case T_NUMBER
 		N_NUM mknode =n
 		set n num toknum
 		set n str tokstr
 		advance
 		n return
-	end
-	t T_STRING i32.eq if
+	case T_STRING
 		N_STR mknode =n
 		set n str tokstr
 		advance
 		n return
-	end
-	t T_DIV i32.eq t T_DIV_ASSIGN i32.eq i32.or if
+	case T_DIV case T_DIV_ASSIGN
 		t T_DIV_ASSIGN i32.eq lexregex
 		N_REGEX mknode =n
 		set n str tokstr
 		advance
 		n return
-	end
-	t T_LPAREN i32.eq if
+	case T_LPAREN
 		N_GROUP mknode =n
 		advance
 		nogt =save
@@ -685,18 +683,16 @@ func primary -> ?node
 		save =nogt
 		T_RPAREN expect
 		n return
-	end
-	t T_DOLLAR i32.eq t T_NAME i32.eq i32.or if lvalue return end
-	t T_FUNC_NAME i32.eq if
+	case T_DOLLAR case T_NAME lvalue return
+	case T_FUNC_NAME
 		N_CALL mknode =n
 		set n str tokstr
 		advance
 		T_LPAREN expect
 		n callargs
 		n return
-	end
 	# builtins can go without ( ), length mostly does
-	t T_BUILTIN i32.eq if
+	case T_BUILTIN
 		N_BUILTIN mknode =n
 		set n op tokop
 		advance
@@ -705,9 +701,8 @@ func primary -> ?node
 			n callargs
 		end
 		n return
-	end
 	# getline [var] [< file]
-	t T_GETLINE i32.eq if
+	case T_GETLINE
 		N_GETLINE mknode =n
 		advance
 		is T_NAME is T_DOLLAR i32.or if set n a lvalue end

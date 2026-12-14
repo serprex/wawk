@@ -25,12 +25,7 @@ global dgn mut i32
 global ni mut i32
 
 func dput d:i32
-	local nb:?bytes
-	dgn dg array.len i32.ge_s if
-		dg array.len 2 i32.mul array.new_default bytes =nb
-		nb 0 dg 0 dgn array.copy bytes bytes
-		nb =dg
-	end
+	dgn dg array.len i32.ge_s if dg dgn grow =dg end
 	dg dgn d array.set bytes
 	inc dgn
 end
@@ -180,12 +175,7 @@ global tb mut ?bytes
 global tblen mut i32
 
 func fbput c:i32
-	local nb:?bytes
-	fblen fb array.len i32.ge_s if
-		fb array.len 2 i32.mul array.new_default bytes =nb
-		nb 0 fb 0 fblen array.copy bytes bytes
-		nb =fb
-	end
+	fblen fb array.len i32.ge_s if fb fblen grow =fb end
 	fb fblen c array.set bytes
 	inc fblen
 end
@@ -196,12 +186,7 @@ func fbputs s:?bytes from:i32 to:i32
 	end
 end
 func tbput c:i32
-	local nb:?bytes
-	tblen tb array.len i32.ge_s if
-		tb array.len 2 i32.mul array.new_default bytes =nb
-		nb 0 tb 0 tblen array.copy bytes bytes
-		nb =tb
-	end
+	tblen tb array.len i32.ge_s if tb tblen grow =tb end
 	tb tblen c array.set bytes
 	inc tblen
 end

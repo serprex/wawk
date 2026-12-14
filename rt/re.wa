@@ -222,17 +222,19 @@ func isclass k:i32 c:i32 -> i32
 	c 'A' i32.sub 26 i32.lt_u =up
 	c 'a' i32.sub 26 i32.lt_u =lo
 	c '0' i32.sub 10 i32.lt_u =dg
-	k 0 i32.eq if up lo i32.or return end
-	k 1 i32.eq if dg return end
-	k 2 i32.eq if up lo i32.or dg i32.or return end
-	k 3 i32.eq if up return end
-	k 4 i32.eq if lo return end
-	k 5 i32.eq if c ' ' i32.eq c 9 i32.sub 5 i32.lt_u i32.or return end
-	k 6 i32.eq if c ' ' i32.eq c 9 i32.eq i32.or return end
-	k 7 i32.eq if c 33 i32.sub 94 i32.lt_u up lo i32.or dg i32.or i32.eqz i32.and return end
-	k 8 i32.eq if c 32 i32.sub 95 i32.lt_u return end
-	k 9 i32.eq if c 33 i32.sub 94 i32.lt_u return end
-	k 10 i32.eq if c 32 i32.lt_u c 127 i32.eq i32.or return end
+	switch k
+	case 0 up lo i32.or return
+	case 1 dg return
+	case 2 up lo i32.or dg i32.or return
+	case 3 up return
+	case 4 lo return
+	case 5 c ' ' i32.eq c 9 i32.sub 5 i32.lt_u i32.or return
+	case 6 c ' ' i32.eq c 9 i32.eq i32.or return
+	case 7 c 33 i32.sub 94 i32.lt_u up lo i32.or dg i32.or i32.eqz i32.and return
+	case 8 c 32 i32.sub 95 i32.lt_u return
+	case 9 c 33 i32.sub 94 i32.lt_u return
+	case 10 c 32 i32.lt_u c 127 i32.eq i32.or return
+	end
 	dg c 32 i32.or 'a' i32.sub 6 i32.lt_u i32.or
 end
 
@@ -261,15 +263,11 @@ end
 
 # [...], the [ read
 func rxbracket -> ?node
-	local k:i32 at:i32 neg:i32 first:i32 c:i32 d:i32 nb:?bytes i:i32
+	local k:i32 at:i32 neg:i32 first:i32 c:i32 d:i32 i:i32
 	nsets =k
 	inc nsets
 	k 32 i32.mul =at
-	nsets 32 i32.mul rsets array.len i32.gt_s if
-		rsets array.len 2 i32.mul array.new_default bytes =nb
-		nb 0 rsets 0 at array.copy bytes bytes
-		nb =rsets
-	end
+	nsets 32 i32.mul rsets array.len i32.gt_s if rsets at grow =rsets end
 	while i 32 i32.lt_s do
 		rsets at i i32.add 0 array.set bytes
 		inc i
@@ -359,17 +357,17 @@ func rxgen n:?node
 	local k:i32 s:i32 j:i32 i:i32 top:i32
 	n ref.is_null if return end
 	get n kind =k
-	k RX_CHAR i32.eq if I_CHAR get n op 0 rxemit drop return end
-	k RX_ANY i32.eq if I_ANY 0 0 rxemit drop return end
-	k RX_SET i32.eq if I_SET get n op 0 rxemit drop return end
-	k RX_BOL i32.eq if I_BOL 0 0 rxemit drop return end
-	k RX_EOL i32.eq if I_EOL 0 0 rxemit drop return end
-	k RX_CAT i32.eq if
+	switch k
+	case RX_CHAR I_CHAR get n op 0 rxemit drop return
+	case RX_ANY I_ANY 0 0 rxemit drop return
+	case RX_SET I_SET get n op 0 rxemit drop return
+	case RX_BOL I_BOL 0 0 rxemit drop return
+	case RX_EOL I_EOL 0 0 rxemit drop return
+	case RX_CAT
 		get n a rxgen
 		get n b rxgen
 		return
-	end
-	k RX_ALT i32.eq if
+	case RX_ALT
 		I_SPLIT rpn 1 i32.add 0 rxemit =s
 		get n a rxgen
 		I_JMP 0 0 rxemit =j
@@ -377,10 +375,9 @@ func rxgen n:?node
 		get n b rxgen
 		j 1 rpn rxfix
 		return
-	end
-	k RX_STAR i32.eq if get n a rxstar return end
-	k RX_QUEST i32.eq if get n a rxquest return end
-	k RX_PLUS i32.eq if
+	case RX_STAR get n a rxstar return
+	case RX_QUEST get n a rxquest return
+	case RX_PLUS
 		rpn =top
 		get n a rxgen
 		I_SPLIT top rpn 1 i32.add rxemit drop
@@ -474,32 +471,29 @@ func rxadd r:&rx pc:i32 st:i32 at:i32 len:i32
 		mark pc mgen array.set ints
 		pc 3 i32.mul =k
 		p k array.get ints =op
-		op I_JMP i32.eq if
+		switch op
+		case I_JMP
 			stk sp p k 1 i32.add array.get ints array.set ints
 			inc sp
 			br $l
-		end
-		op I_SPLIT i32.eq if
+		case I_SPLIT
 			stk sp p k 2 i32.add array.get ints array.set ints
 			stk sp 1 i32.add p k 1 i32.add array.get ints array.set ints
 			sp 2 i32.add =sp
 			br $l
-		end
-		op I_BOL i32.eq if
+		case I_BOL
 			at rxbol i32.eq if
 				stk sp pc 1 i32.add array.set ints
 				inc sp
 			end
 			br $l
-		end
-		op I_EOL i32.eq if
+		case I_EOL
 			at len i32.eq if
 				stk sp pc 1 i32.add array.set ints
 				inc sp
 			end
 			br $l
-		end
-		op I_MATCH i32.eq if
+		case I_MATCH
 			# leftmost first, then longest
 			mfound i32.eqz st mstart i32.lt_s i32.or st mstart i32.eq at mend i32.gt_s i32.and i32.or if
 				1 =mfound
@@ -734,30 +728,29 @@ func dclose p:&ints pc:i32 bol:i32 eol:i32
 		mark pc mgen array.set ints
 		pc 3 i32.mul =k
 		p k array.get ints =op
-		op I_JMP i32.eq if
+		switch op
+		case I_JMP
 			stk sp p k 1 i32.add array.get ints array.set ints
 			inc sp
 			br $l
-		end
-		op I_SPLIT i32.eq if
+		case I_SPLIT
 			stk sp p k 2 i32.add array.get ints array.set ints
 			stk sp 1 i32.add p k 1 i32.add array.get ints array.set ints
 			sp 2 i32.add =sp
 			br $l
-		end
-		op I_BOL i32.eq if
+		case I_BOL
 			bol if
 				stk sp pc 1 i32.add array.set ints
 				inc sp
 			end
 			br $l
-		end
-		op I_EOL i32.eq eol i32.and if
-			stk sp pc 1 i32.add array.set ints
-			inc sp
-			br $l
-		end
-		op I_MATCH i32.eq if
+		case I_EOL
+			eol if
+				stk sp pc 1 i32.add array.set ints
+				inc sp
+				br $l
+			end
+		case I_MATCH
 			1 =dhit
 			br $l
 		end

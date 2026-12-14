@@ -29,12 +29,7 @@ func slice s:?bytes from:i32 len:i32 -> &bytes
 end
 
 func sbput c:i32
-	local nb:?bytes
-	sblen sb array.len i32.ge_s if
-		sb array.len 2 i32.mul array.new_default bytes =nb
-		nb 0 sb 0 sblen array.copy bytes bytes
-		nb =sb
-	end
+	sblen sb array.len i32.ge_s if sb sblen grow =sb end
 	sb sblen c array.set bytes
 	inc sblen
 end
@@ -241,62 +236,74 @@ func bracket
 	end
 end
 
-macro op1 ch k { c @ch i32.eq if @k return end }
-macro op2 ch ch2 k { c @ch i32.eq d @ch2 i32.eq i32.and if inc pos @k return end }
+# when the next char is ch2, it's part of the token
+macro op2 ch2 k { d @ch2 i32.eq if inc pos @k return end }
 
 # operators, pos past c
 func lexop c:i32 -> i32
 	local d:i32 j:i32 k:i32
 	peekc =d
-	op1 '{' T_LBRACE
-	op1 '}' T_RBRACE
-	op1 '(' T_LPAREN
-	op1 ')' T_RPAREN
-	op1 '[' T_LBRACK
-	op1 ']' T_RBRACK
-	op1 ';' T_SEMI
-	op1 ',' T_COMMA
-	op1 '?' T_QUEST
-	op1 ':' T_COLON
-	op1 '~' T_MATCH
-	op1 '$' T_DOLLAR
-	op2 '+' '+' T_INCR
-	op2 '+' '=' T_ADD_ASSIGN
-	op1 '+' T_ADD
-	op2 '-' '-' T_DECR
-	op2 '-' '=' T_SUB_ASSIGN
-	op1 '-' T_SUB
+	switch c
+	case '{' T_LBRACE return
+	case '}' T_RBRACE return
+	case '(' T_LPAREN return
+	case ')' T_RPAREN return
+	case '[' T_LBRACK return
+	case ']' T_RBRACK return
+	case ';' T_SEMI return
+	case ',' T_COMMA return
+	case '?' T_QUEST return
+	case ':' T_COLON return
+	case '~' T_MATCH return
+	case '$' T_DOLLAR return
+	case '+'
+		op2 '+' T_INCR
+		op2 '=' T_ADD_ASSIGN
+		T_ADD return
+	case '-'
+		op2 '-' T_DECR
+		op2 '=' T_SUB_ASSIGN
+		T_SUB return
 	# ** & **= are ^ & ^=
-	c '*' i32.eq d '*' i32.eq i32.and if
-		inc pos
-		peekc '=' i32.eq if
+	case '*'
+		d '*' i32.eq if
 			inc pos
-			T_POW_ASSIGN return
+			peekc '=' i32.eq if
+				inc pos
+				T_POW_ASSIGN return
+			end
+			T_POW return
 		end
+		op2 '=' T_MUL_ASSIGN
+		T_MUL return
+	case '/'
+		op2 '=' T_DIV_ASSIGN
+		T_DIV return
+	case '%'
+		op2 '=' T_MOD_ASSIGN
+		T_MOD return
+	case '^'
+		op2 '=' T_POW_ASSIGN
 		T_POW return
-	end
-	op2 '*' '=' T_MUL_ASSIGN
-	op1 '*' T_MUL
-	op2 '/' '=' T_DIV_ASSIGN
-	op1 '/' T_DIV
-	op2 '%' '=' T_MOD_ASSIGN
-	op1 '%' T_MOD
-	op2 '^' '=' T_POW_ASSIGN
-	op1 '^' T_POW
-	op2 '!' '=' T_NE
-	op2 '!' '~' T_NOMATCH
-	op1 '!' T_NOT
-	op2 '>' '=' T_GE
-	op2 '>' '>' T_APPEND
-	op1 '>' T_GT
-	op2 '<' '=' T_LE
-	op1 '<' T_LT
-	op2 '=' '=' T_EQ
-	op1 '=' T_ASSIGN
-	op2 '&' '&' T_AND
-	op2 '|' '|' T_OR
+	case '!'
+		op2 '=' T_NE
+		op2 '~' T_NOMATCH
+		T_NOT return
+	case '>'
+		op2 '=' T_GE
+		op2 '>' T_APPEND
+		T_GT return
+	case '<'
+		op2 '=' T_LE
+		T_LT return
+	case '='
+		op2 '=' T_EQ
+		T_ASSIGN return
+	case '&'
+		op2 '&' T_AND
 	# | getline is one token, so the parser can give it the precedence it has
-	c '|' i32.eq if
+	case '|'
+		op2 '|' T_OR
 		pos =j
 		while j charat ' ' i32.eq j charat '\t' i32.eq i32.or do
 			inc j

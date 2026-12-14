@@ -97,6 +97,10 @@ Ops with no `$label` use numbers for depth. On top of those:
 - `block $l -> i32`, `loop $l`, `if -> i32 i32`, `block type=NAME`: label & block type are optional
 - `else cond then .. end` is else if: `then` is an if that takes up the rest of the else, & its `end` also ends the outer if
 - `while $l cond do .. end` is a loop that runs while cond is true: `loop $l cond if .. br $l end end`. `$l` is optional, `br $l` in the body goes round again
+- `switch $l value.. case A .. case B case C .. default .. end` is a `br_table` on the i32 value. Cases are
+  constants, one after another share a body. Each body ends with a `br` out of the switch, unless it ends with
+  `return`, `unreachable` or `br`. With no default, other values go past the `end`. `$l` is optional, the switch's
+  end. Cases should be close together, as the table has an entry for each value from the least to the most
 - `br_table $a,$b,$default`
 - `ref.cast &T` / `ref.cast ?T`, same for `ref.test`, `br_on_cast $l ?eq &T`
 - `select.t type` is typed select

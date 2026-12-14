@@ -826,11 +826,64 @@ function datalen(x,   i) {
 
 # lbl[d] is the label of the block at depth d, els[d] says it's an if past its else.
 # kd[d] marks blocks made by the shorthands below: "then" is an if whose end also ends the if it's in,
-# "while" a loop waiting for its do, "loop" one that's had it, "do" the if in it, whose end loops back
-function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y) {
+# "while" a loop waiting for its do, "loop" one that's had it, "do" the if in it, whose end loops back,
+# "switch" the block around a switch, "case" the blocks a switch's cases end & "swval" the one with its value
+function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, pv, incase, empty) {
 	d = 0
 	while (1) {
+		pv = t
 		t = tk()
+		# a case right after switch or another case shares its body
+		if (incase && t == "case") { tk(); continue }
+		empty = incase
+		incase = 0
+		# switch $l value case A .. case B case C .. default .. end: a br_table on value, an i32.
+		# Each case's body ends with a br out of the switch, unless it ends with return, unreachable or br.
+		# pv is the op before, as br's label is read with it
+		if (t == "switch") {
+			x = ""
+			if (peek() ~ /^\$/) x = tk()
+			swscan()
+			b(2); b(64)
+			lbl[++d] = x
+			kd[d] = "switch"
+			for (i = SWN + SWDEF; i >= 1; i--) {
+				b(2); b(64)
+				lbl[++d] = ""
+				kd[d] = "case"
+			}
+			# the first case's block holds only the value & the br_table
+			kd[d] = "swval"
+			continue
+		}
+		if (t == "case" && kd[d] == "swval") {
+			if (SWMIN) { b(65); sleb(SWMIN); b(107) }
+			b(14)
+			uleb(SWMAX - SWMIN + 1)
+			for (i = SWMIN; i <= SWMAX; i++)
+				uleb((i in SWG) ? SWG[i] - 1 : SWN)
+			uleb(SWN)
+			b(11)
+			kd[d] = ""
+			d--
+			tk()
+			incase = 1
+			continue
+		}
+		if (t == "case" || t == "default") {
+			if (kd[d] != "case") die(t " outside a switch")
+			if (t == "case") { tk(); incase = 1 }
+			if (!empty && pv != "return" && pv != "unreachable" && pv != "br") {
+				i = d
+				while (kd[i] != "switch") i--
+				b(12); uleb(d - i)
+			}
+			b(11)
+			kd[d] = ""
+			els[d] = 0
+			d--
+			continue
+		}
 		if (t == "end") {
 			if (d && kd[d] == "while") die("while without do")
 			if (d && kd[d] == "do") {
@@ -1004,6 +1057,36 @@ function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y) {
 		}
 		die("can't read " t)
 	}
+}
+
+# Reads ahead to a switch's end for its cases. Cases with no body between share a group:
+# SWG[v] is the group of value v, 1 to SWN, SWDEF is 1 when there's a default
+function swscan(   p, dep, t, v, last) {
+	delete SWG
+	SWN = 0; SWDEF = 0; SWMIN = 0; SWMAX = -1
+	dep = 0
+	last = 0
+	for (p = P; p <= NT; p++) {
+		t = T[p]
+		if (t == "block" || t == "loop" || t == "if" || t == "while" || t == "switch") dep++
+		else if (t == "end") {
+			if (dep-- > 0) continue
+			if (SWN == 0) die("switch without a case")
+			if (SWMAX - SWMIN > 1000) die("switch cases too far apart")
+			return
+		} else if (dep == 0 && t == "case") {
+			if (SWDEF) die("case after default")
+			if (last != p - 1) SWN++
+			v = i32v(T[++p])
+			if (v in SWG) die("case " T[p] " twice")
+			SWG[v] = SWN
+			if (SWN == 1 && last == 0) { SWMIN = v; SWMAX = v }
+			if (v < SWMIN) SWMIN = v
+			if (v > SWMAX) SWMAX = v
+			last = p
+		} else if (dep == 0 && t == "default") SWDEF = 1
+	}
+	die("switch without end")
 }
 
 # -> types.. for results, or type=NAME for a func type. Neither is an empty block type
