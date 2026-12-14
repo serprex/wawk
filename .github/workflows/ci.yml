@@ -1,0 +1,30 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+
+      # ubuntu's default awk is mawk, build with gawk
+      - name: install gawk & ninja
+        run: |
+          sudo apt-get install -y gawk ninja-build
+          sudo update-alternatives --set awk /usr/bin/gawk
+
+      - name: build
+        run: ninja
+
+      - name: test
+        run: node scripts/test.js
+
+      - name: bootstrap
+        run: ./scripts/bootstrap.sh

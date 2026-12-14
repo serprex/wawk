@@ -12,6 +12,7 @@ ninja                       # LC_ALL=C awk -f rt/make.awk rt/main.wa wawk.wasm
 ./main.js 'NR > 1 { s += $2 } END { print s }' file
 ./main.js --ast 'NR > 1 { print $1 }'
 ./scripts/test.js           # test/parse & test/run, --bless to write what they expect
+./scripts/bootstrap.sh      # wawk builds wawk.wasm, twice, & checks it matches
 ./scripts/setup-bench.js    # fetch outside tests & benches into bench/private
 ./scripts/suite.js          # run onetrue-awk, gawk & GoAWK tests from bench/private
 ./scripts/bench.js          # time bench/*.awk & bench/private's benches in wawk & gawk
