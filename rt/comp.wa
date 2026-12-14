@@ -610,7 +610,7 @@ func cnat n:?node want:i32 -> i32
 	k N_REGEX i32.eq if
 		0.0 efconst
 		imp_field ecall
-		n crx
+		n 1 crx
 		imp_rmatch ecall
 		K_BOOL return
 	end
@@ -810,7 +810,7 @@ func cbuiltin n:?node -> i32
 		# split(s, a, //) splits into chars, as "" does, so // is made the string ""
 		get a kind N_REGEX i32.eq if
 			get a str array.len if
-				a crx
+				a 0 crx
 				imp_bsplitre ecall
 				K_NUM return
 			end
@@ -823,7 +823,7 @@ func cbuiltin n:?node -> i32
 	op B_MATCH i32.eq if
 		n 2 2 argcount
 		a K_VAL cx
-		get a next crx
+		get a next 0 crx
 		imp_bmatch ecall
 		K_NUM return
 	end
@@ -905,7 +905,7 @@ func csub n:?node
 	tg islvalue =lv
 	-1 =t
 	lv if tg 0 lprep =t end
-	a crx
+	a 0 crx
 	get a next K_VAL cx
 	lv if tg t lget else tg K_VAL cx end
 	get n op B_GSUB i32.eq econst
@@ -995,7 +995,7 @@ func cbinary n:?node -> i32
 	end
 	op T_MATCH i32.eq op T_NOMATCH i32.eq i32.or if
 		get n a K_VAL cx
-		get n b crx
+		get n b 1 crx
 		imp_rmatch ecall
 		op T_NOMATCH i32.eq if W_I32_EQZ e1 end
 		K_BOOL return
@@ -1167,12 +1167,13 @@ func ckey a:?node
 		end
 	end
 end
-# pushes the regex of n: a literal's is compiled now, so a bad one is found before running
-func crx n:?node
+# pushes the regex of n: a literal's is compiled now, so a bad one is found before running.
+# Its DFA is started now too: want is 1 for ~, which only asks whether it matches, 0 for where
+func crx n:?node want:i32
 	local k:i32
 	get n kind N_REGEX i32.eq if
 		get n str addkonst =k
-		k rxk drop
+		k rxk want rxpre
 		k econst
 		imp_rxk ecall
 		return

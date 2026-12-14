@@ -19,8 +19,15 @@ type strnum struct sub=str { n:f64 }
 type vals array mut ?eq
 # awk arrays, see arr.wa. A sub type of val so they go in the same slots as scalars
 type arr struct sub=val { mut ks:?blist mut vs:?vals mut hs:?ints mut idx:?ints mut n:i32 mut live:i32 }
-# a compiled regex, see re.wa: 3 ints per instruction, & 32 bytes per bracket set
-type rx struct { p:&ints sets:&bytes n:i32 }
+# a compiled regex, see re.wa: 3 ints per instruction, & 32 bytes per bracket set.
+# bd & pd are its DFAs, made when first used: bd for ~, pd for where matches are
+type rx struct { p:&ints sets:&bytes n:i32 mut bd:?dfa mut pd:?dfa }
+# a lazy DFA, see re.wa
+type dfa struct {
+	cls:&bytes rep:&ints ncol:i32 merge:i32
+	mut tr:&ints mut act:&ints mut info:&ints mut koff:&ints mut keys:&ints
+	mut ht:&ints mut ns:i32 mut pool:&ints mut pn:i32 mut i0:i32 mut i1:i32 mut resets:i32
+}
 type rxs array mut ?rx
 type blist array mut ?bytes
 type ints array mut i32
