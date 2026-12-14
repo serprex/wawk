@@ -436,8 +436,8 @@ global fai mut i32
 global fi mut i32
 global ffmt mut ?bytes
 
-func nextarg -> ?val
-	local v:?val
+func nextarg -> ?eq
+	local v:?eq
 	fai fargs array.len i32.ge_s if
 		errbegin
 		say "not enough args in printf("
@@ -474,7 +474,7 @@ end
 # f with args from first on, appended to fb
 func format f:?bytes args:?vals first:i32
 	local n:i32 c:i32 st:i32 fl:i32 w:i32 p:i32 left:i32
-	local v:?val x:f64 s:&bytes k:i32 pre:i32 u:i64 b:i32
+	local v:?eq x:f64 s:&bytes k:i32 pre:i32 u:i64 b:i32
 	local oa:?vals oi:i32 of:i32 off:?bytes
 	fargs =oa
 	fai =oi
@@ -671,7 +671,7 @@ end
 func numtostr x:f64 -> &bytes x S_CONVFMT numfmt end
 
 # sprintf & printf, a[0] being the format
-func bsprintf a:?vals -> ?val
+func bsprintf a:?vals -> ?eq
 	local at:i32 r:&bytes
 	fblen =at
 	a 0 array.get vals tostr a 1 format

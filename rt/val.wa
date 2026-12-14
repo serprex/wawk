@@ -12,16 +12,27 @@ import func hosttime "host" "time" -> f64
 
 global empty &bytes = 0 array.new_default bytes end
 
-func mknum x:f64 -> ?val x struct.new num end
+# an integer that fits in 31 bits is kept as an i31, which needs no allocation.
+# -0 is boxed so it still prints as -0
+func mknum x:f64 -> ?eq
+	local i:i32
+	x i32.trunc_sat_f64_s =i
+	i 1 i32.shl 1 i32.shr_s i i32.eq
+	i f64.convert_i32_s i64.reinterpret_f64 x i64.reinterpret_f64 i64.eq i32.and if
+		i ref.i31 return
+	end
+	x struct.new num
+end
 
 # Text from outside (fields, -v, operands): a strnum when it looks like a number
-func mkinput s:&bytes -> ?val
+func mkinput s:&bytes -> ?eq
 	s looknum if s numv struct.new strnum return end
 	s struct.new str
 end
 
-func tonum v:?val -> f64
+func tonum v:?eq -> f64
 	v ref.is_null if 0.0 return end
+	v ref.test &i31 if v ref.cast &i31 i31.get_s f64.convert_i32_s return end
 	v ref.test &num if v ref.cast &num struct.get num n return end
 	v ref.test &strnum if v ref.cast &strnum struct.get strnum n return end
 	v ref.cast &str struct.get str s numprefix drop
@@ -29,27 +40,28 @@ func tonum v:?val -> f64
 end
 
 # numbers by CONVFMT, see numfmt
-func tostr v:?val -> &bytes
+func tostr v:?eq -> &bytes
 	v ref.is_null if empty return end
 	v ref.test &str if v ref.cast &str struct.get str s return end
-	v ref.cast &num struct.get num n numtostr
+	v tonum numtostr
 end
 
-func tobool v:?val -> i32
+func tobool v:?eq -> i32
 	v ref.is_null if 0 return end
+	v ref.test &i31 if v ref.cast &i31 i31.get_s 0 i32.ne return end
 	v ref.test &num if v ref.cast &num struct.get num n 0.0 f64.ne return end
 	v ref.test &strnum if v ref.cast &strnum struct.get strnum n 0.0 f64.ne return end
 	v ref.cast &str struct.get str s array.len 0 i32.ne
 end
 
 # compares as numbers when both are: numbers, strnums or uninitialized
-func isnumv v:?val -> i32
+func isnumv v:?eq -> i32
 	v ref.is_null if 1 return end
-	v ref.test &num v ref.test &strnum i32.or
+	v ref.test &i31 v ref.test &num i32.or v ref.test &strnum i32.or
 end
 
 # -1, 0 or 1 as a is less than, equal to or more than b
-func cmp a:?val b:?val -> i32
+func cmp a:?eq b:?eq -> i32
 	local x:f64 y:f64
 	a isnumv b isnumv i32.and if
 		a tonum =x
@@ -76,7 +88,7 @@ func bytescmp a:&bytes b:&bytes -> i32
 	a array.len b array.len i32.gt_s
 end
 
-func concat a:?val b:?val -> ?val
+func concat a:?eq b:?eq -> ?eq
 	local x:&bytes y:&bytes r:&bytes
 	a tostr =x
 	b tostr =y
@@ -89,7 +101,7 @@ end
 # string constants of the program, comp fills these in
 global kv mut ?vals
 global nk mut i32
-func konst k:i32 -> ?val kv k array.get vals end
+func konst k:i32 -> ?eq kv k array.get vals end
 func addkonst s:?bytes -> i32
 	local nb:?vals
 	nk kv array.len i32.ge_s if

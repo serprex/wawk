@@ -1,10 +1,10 @@
 # String builtins that don't need regexes
 
-func blength v:?val -> f64 v tostr array.len f64.convert_i32_s end
+func blength v:?eq -> f64 v tostr array.len f64.convert_i32_s end
 
 # substr(s, m, n): n chars from char m, counting from 1. m & n are truncated,
 # then m below 1 is taken as 1, as onetrue awk & gawk do. n is inf when it's left out
-func bsubstr v:?val m:f64 n:f64 -> ?val
+func bsubstr v:?eq m:f64 n:f64 -> ?eq
 	local s:&bytes a:f64 b:f64 len:f64
 	v tostr =s
 	s array.len f64.convert_i32_s =len
@@ -19,7 +19,7 @@ func bsubstr v:?val m:f64 n:f64 -> ?val
 end
 
 # where t first is in s, counting from 1, 0 if it isn't
-func bindex a:?val b:?val -> f64
+func bindex a:?eq b:?eq -> f64
 	local s:&bytes t:&bytes i:i32 n:i32
 	a tostr =s
 	b tostr =t
@@ -32,7 +32,7 @@ func bindex a:?val b:?val -> f64
 end
 
 # s with the letters from..from+25 moved by d
-func recase v:?val from:i32 d:i32 -> ?val
+func recase v:?eq from:i32 d:i32 -> ?eq
 	local s:&bytes r:&bytes i:i32 c:i32
 	v tostr =s
 	s array.len array.new_default bytes =r
@@ -44,5 +44,5 @@ func recase v:?val from:i32 d:i32 -> ?val
 	end
 	r struct.new str
 end
-func btolower v:?val -> ?val v 'A' 32 recase end
-func btoupper v:?val -> ?val v 'a' -32 recase end
+func btolower v:?eq -> ?eq v 'A' 32 recase end
+func btoupper v:?eq -> ?eq v 'a' -32 recase end

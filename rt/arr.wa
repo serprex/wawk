@@ -22,11 +22,11 @@ global kneg mut i32
 global ku mut i64
 
 # sets the key to k & gives its hash, the same hash its string would get from hashb
-func akey k:?val -> i32
+func akey k:?eq -> i32
 	local x:f64 h:i32 p:i64 v:i64 d:i64
 	0 =kint
-	k ref.test &num if
-		k ref.cast &num struct.get num n =x
+	k ref.test &i31 k ref.test &num i32.or if
+		k tonum =x
 		# the integers numfmt writes without CONVFMT, & that fit in an i64
 		x f64.trunc x f64.eq x f64.abs 9.2e18 f64.lt i32.and if
 			1 =kint
@@ -179,7 +179,7 @@ func aroom a:&arr
 end
 
 # adds the key as entry n, with value v. aroom & then afind must come first, afind setting aslot
-func aadd a:&arr h:i32 v:?val
+func aadd a:&arr h:i32 v:?eq
 	local e:i32
 	a struct.get arr n =e
 	a struct.get arr ks e kbytes array.set blist
@@ -202,7 +202,7 @@ end
 # What generated code calls. Arrays come as vals, keys as vals
 
 # entry of a[k], which makes it when it isn't there
-func aref av:?val k:?val -> i32
+func aref av:?eq k:?eq -> i32
 	local a:&arr h:i32 e:i32
 	av ref.cast &arr =a
 	k akey =h
@@ -210,49 +210,49 @@ func aref av:?val k:?val -> i32
 	a h afind =e
 	e 0 i32.ge_s if e return end
 	a struct.get arr n =e
-	a h ref.null val aadd
+	a h ref.null eq aadd
 	e
 end
 
 # a[k], which makes it when it isn't there
-func aget av:?val k:?val -> ?val
+func aget av:?eq k:?eq -> ?eq
 	av av k aref aat
 end
 
-func aset av:?val k:?val v:?val
+func aset av:?eq k:?eq v:?eq
 	av av k aref v aput
 end
 
 # value & set value of entry e, from aref. Nothing may add to or delete from the array in between,
 # as that can move entries. a[k] += v & a[k]++ use these so they look k up once
-func aat av:?val e:i32 -> ?val
+func aat av:?eq e:i32 -> ?eq
 	av ref.cast &arr struct.get arr vs e array.get vals
 end
-func aput av:?val e:i32 v:?val
+func aput av:?eq e:i32 v:?eq
 	av ref.cast &arr struct.get arr vs e v array.set vals
 end
 
 # k in a
-func ain av:?val k:?val -> i32
+func ain av:?eq k:?eq -> i32
 	av ref.cast &arr k akey afind 0 i32.ge_s
 end
 
 # delete a[k]
-func adel av:?val k:?val
+func adel av:?eq k:?eq
 	local a:&arr e:i32
 	av ref.cast &arr =a
 	a k akey afind =e
 	e 0 i32.lt_s if return end
 	a struct.get arr ks e ref.null bytes array.set blist
-	a struct.get arr vs e ref.null val array.set vals
+	a struct.get arr vs e ref.null eq array.set vals
 	a a struct.get arr live 1 i32.sub struct.set arr live
 end
 
 # delete a
-func aclr av:?val av ref.cast &arr aclear end
+func aclr av:?eq av ref.cast &arr aclear end
 
 # the keys, for for (k in a): taken before the loop, so changes to a in it don't change what it visits
-func akeys av:?val -> &vals
+func akeys av:?eq -> &vals
 	local a:&arr r:&vals i:i32 j:i32 k:?bytes
 	av ref.cast &arr =a
 	a struct.get arr live array.new_default vals =r
@@ -268,4 +268,4 @@ func akeys av:?val -> &vals
 end
 
 # length(a)
-func alen av:?val -> f64 av ref.cast &arr struct.get arr live f64.convert_i32_s end
+func alen av:?eq -> f64 av ref.cast &arr struct.get arr live f64.convert_i32_s end

@@ -78,7 +78,7 @@ end
 
 # Output. print > dest calls oredir with dest & the token (> >> or |) before writing, & odone after
 
-func oredir v:?val t:i32
+func oredir v:?eq t:i32
 	local s:&bytes i:i32 k:i32 r:?strm
 	v tostr =s
 	s 1 findstrm =i
@@ -114,8 +114,8 @@ func odone sout ref.as_non_null useout end
 
 # getline: k is 0 for the main input, 1 for < src & 2 for src |. tovar puts the record in grec, for
 # bgetres to give, instead of in $0. Gives 1, 0 at the end, or -1 when src can't be opened
-global grec mut ?val
-func bgetline src:?val k:i32 tovar:i32 -> i32
+global grec mut ?eq
+func bgetline src:?eq k:i32 tovar:i32 -> i32
 	local s:&bytes i:i32 st:?strm r:?bytes
 	k i32.eqz if
 		nextline =r
@@ -148,12 +148,12 @@ func bgetline src:?val k:i32 tovar:i32 -> i32
 	end
 	1
 end
-func bgetres -> ?val grec end
+func bgetres -> ?eq grec end
 
 # Builtins
 
 # close(name): every stream of that name. -1 when there's none
-func bclose v:?val -> f64
+func bclose v:?eq -> f64
 	local s:&bytes i:i32 st:i32
 	v tostr =s
 	-1 =st
@@ -171,7 +171,7 @@ func bclose v:?val -> f64
 end
 
 # fflush() flushes all output, fflush(name) that stream. -1 when it isn't open for output
-func bfflush v:?val has:i32 -> f64
+func bfflush v:?eq has:i32 -> f64
 	local s:&bytes i:i32
 	has i32.eqz if
 		flushall
@@ -191,7 +191,7 @@ func bfflush v:?val has:i32 -> f64
 	-1.0
 end
 
-func bsystem v:?val -> f64
+func bsystem v:?eq -> f64
 	local s:&bytes
 	v tostr =s
 	flushall
@@ -200,7 +200,7 @@ func bsystem v:?val -> f64
 end
 
 # ARGV (k 0) & ENVIRON (k 1), which are the runtime's
-func sparr k:i32 -> ?val
+func sparr k:i32 -> ?eq
 	k if envarr return end
 	argvarr
 end

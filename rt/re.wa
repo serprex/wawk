@@ -629,10 +629,10 @@ func rxb s:&bytes -> &rx
 	rcnext 1 i32.add 7 i32.and =rcnext
 	r
 end
-func rxv v:?val -> &rx v tostr rxb end
+func rxv v:?eq -> &rx v tostr rxb end
 
 # v ~ r
-func rmatch v:?val r:&rx -> i32
+func rmatch v:?eq r:&rx -> i32
 	local m:i32
 	1 =mbool
 	r v tostr 0 rxexec =m
@@ -641,7 +641,7 @@ func rmatch v:?val r:&rx -> i32
 end
 
 # match(v, r): sets RSTART & RLENGTH, gives RSTART
-func bmatch v:?val r:&rx -> f64
+func bmatch v:?eq r:&rx -> f64
 	local st:f64 n:f64
 	-1.0 =n
 	r v tostr 0 rxexec if
@@ -655,8 +655,8 @@ end
 
 # sub & gsub: replaces the first match of r in v, or all with all set, by rep. In rep & is what matched,
 # \& is a & & \\ a \, as POSIX says. Gives how many it replaced, the new text in subout
-global subout mut ?val
-func bsub r:&rx rep:?val v:?val all:i32 -> f64
+global subout mut ?eq
+func bsub r:&rx rep:?eq v:?eq all:i32 -> f64
 	local s:&bytes t:&bytes len:i32 pos:i32 last:i32 n:i32
 	v tostr =s
 	rep tostr =t
@@ -694,7 +694,7 @@ func bsub r:&rx rep:?val v:?val all:i32 -> f64
 	sbtake struct.new str =subout
 	n f64.convert_i32_s
 end
-func subres -> ?val subout end
+func subres -> ?eq subout end
 # s[from..to) onto sb
 func sbrange s:&bytes from:i32 to:i32
 	while from to i32.lt_s do

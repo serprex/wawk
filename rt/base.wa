@@ -16,7 +16,7 @@ type val struct open { }
 type num struct sub=val { n:f64 }
 type str struct open sub=val { s:&bytes }
 type strnum struct sub=str { n:f64 }
-type vals array mut ?val
+type vals array mut ?eq
 # awk arrays, see arr.wa. A sub type of val so they go in the same slots as scalars
 type arr struct sub=val { mut ks:?blist mut vs:?vals mut hs:?ints mut idx:?ints mut n:i32 mut live:i32 }
 # a compiled regex, see re.wa: 3 ints per instruction, & 32 bytes per bracket set
@@ -33,7 +33,7 @@ enum { F_IN F_OUT F_APP F_POUT F_PIN }
 
 # Generated code's functions: begin, main & end, & setvar k v which sets its global k
 type fv func
-type fset func i32 ?val
+type fset func i32 ?eq
 
 # Tokens. toknames in main.wa has their text in this order
 enum {
