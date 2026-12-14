@@ -646,12 +646,6 @@ func ccall n:?node -> i32
 		get p next =p
 	end
 	imp_count 3 i32.add fi i32.add ecall
-	imp_unw ecall
-	W_IF e1
-	W_EMPTY e1
-	infunc if enull end
-	W_RETURN e1
-	W_END e1
 	K_VAL
 end
 
@@ -1318,8 +1312,7 @@ func cstmt n:?node
 	case N_NEXT
 		infunc if
 			imp_rtnext ecall
-			enull
-			W_RETURN e1
+			W_UNREACHABLE e1
 			return
 		end
 		curfn N_MAIN i32.ne if n cerr "next in BEGIN or END" end
@@ -1359,8 +1352,7 @@ func cstmt n:?node
 			get n a K_VAL cx
 		end
 		imp_rtexit ecall
-		infunc if enull end
-		W_RETURN e1
+		W_UNREACHABLE e1
 		return
 	end
 	n unsupported

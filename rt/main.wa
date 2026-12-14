@@ -19,7 +19,7 @@ include "file.wa"
 # what generated code imports, see comp.wa
 header imp {
 	konst mknum tonum tobool concat cmp field setfield specget specset
-	printval printvals printofs printors rtexit rtnext rtnextfile unw fdiv fmod fpow
+	printval printvals printofs printors rtexit rtnext rtnextfile fdiv fmod fpow
 	fsin fcos fatan2 fexp flog brand bsrand
 	bsprintf bprintf blength bsubstr bindex btolower btoupper
 	aget aset ain adel aclr akeys alen aref aat aput

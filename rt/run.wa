@@ -26,8 +26,8 @@ global hasend mut i32
 
 global exiting mut i32
 global status mut i32
-# set by exit & next, so code returns up through awk function calls to begin, main or end. run clears it
-global unwinding mut i32
+# thrown by exit & next, out of awk function calls to begin, main or end, where run catches it
+tag unwind
 # whether main is running, as next can only be used there
 global inmain mut i32
 
@@ -379,14 +379,14 @@ func printors S_ORS specbytes puts end
 
 func rtexit has:i32 v:?eq
 	1 =exiting
-	1 =unwinding
 	has if v tonum i32.trunc_sat_f64_s 255 i32.and =status end
+	throw unwind
 end
 
 # next from inside an awk function
 func rtnext
 	inmain i32.eqz if rterr "next used in BEGIN or END" end
-	1 =unwinding
+	throw unwind
 end
 # nextfile: closes the current input, so the next record comes from the next operand
 func rtnextfile
@@ -395,8 +395,6 @@ func rtnextfile
 	fd 0 i32.gt_s if fd hostclose drop end
 	inp -1 struct.set strm fd
 end
-# whether code should return, checked after each awk function call
-func unw -> i32 unwinding end
 
 # Input
 
@@ -676,23 +674,30 @@ func addarg len:i32
 	specv S_ARGC nargs 1 i32.add f64.convert_i32_s mknum array.set vals
 end
 
+# calls begin, main or end, stopping where exit or next throws unwind
+func runfv f:?fv
+	block $u
+		try_table catch unwind $u
+			f call_ref fv
+		end
+	end
+end
+
 # BEGIN, the records, END. Gives the exit status
 func run -> i32
 	loadenv
-	gbegin call_ref fv
-	0 =unwinding
+	gbegin runfv
 	exiting i32.eqz hasmain hasend i32.or i32.and if
 		1 =inmain
 		loop $l
 			nextrec if
-				gmain call_ref fv
-				0 =unwinding
+				gmain runfv
 				exiting i32.eqz br_if $l
 			end
 		end
 		0 =inmain
 	end
-	gend call_ref fv
+	gend runfv
 	closeall
 	status
 end

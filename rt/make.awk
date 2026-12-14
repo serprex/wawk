@@ -48,6 +48,7 @@ function setup(   i, n, a, al) {
 	op("unreachable nop", 0, "")
 	op("block loop if", 2, "BT")
 	op("else", 5, "")
+	op("throw", 8, "TG")
 	op("br br_if", 12, "L")
 	op("br_table", 14, "BRT")
 	op("return", 15, "")
@@ -55,6 +56,8 @@ function setup(   i, n, a, al) {
 	op("return_call", 18, "F")
 	op("call_ref return_call_ref", 20, "T")
 	op("drop select", 26, "")
+	op("try_table", 31, "TRY")
+	CATCHK["catch"] = 0; CATCHK["catch_ref"] = 1; CATCHK["catch_all"] = 2; CATCHK["catch_all_ref"] = 3
 	op("select.t", 28, "VT")
 	op("local.get local.set local.tee", 32, "X")
 	op("global.get global.set", 35, "G")
@@ -530,6 +533,7 @@ function passa(   t, i) {
 		else if (t == "import") declimport()
 		else if (t == "global") declglobal()
 		else if (t == "data") decldata()
+		else if (t == "tag") decltag()
 		else if (t == "memory") {
 			MEMNAME = tk()
 			MEMMIN = ival(tk())
@@ -741,6 +745,16 @@ function declglobal(   name, i) {
 	}
 }
 
+# tag NAME params: an exception tag
+function decltag(   name) {
+	name = tk()
+	newname(name)
+	TGIDX[name] = NTG
+	TGNAME[NTG] = name
+	TGTY[NTG++] = sigtype()
+	if (TYNR[TGTY[NTG - 1]]) die("a tag has no results")
+}
+
 # data NAME [at=offset] items.., items being strings or bytes. Without at= it's passive
 function decldata(   name, i, n, t, bs, m, k) {
 	name = tk()
@@ -828,7 +842,7 @@ function datalen(x,   i) {
 # kd[d] marks blocks made by the shorthands below: "then" is an if whose end also ends the if it's in,
 # "while" a loop waiting for its do, "loop" one that's had it, "do" the if in it, whose end loops back,
 # "switch" the block around a switch, "case" the blocks a switch's cases end & "swval" the one with its value
-function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, pv, incase, empty) {
+function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, z, pv, incase, empty) {
 	d = 0
 	while (1) {
 		pv = t
@@ -956,6 +970,29 @@ function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, pv, incase, empt
 				if (peek() ~ /^\$/) x = tk()
 				blocktype(enc)
 				lbl[++d] = x
+			} else if (k == "TRY") {
+				# try_table $l -> types catch TAG $l catch_ref TAG $l catch_all $l catch_all_ref $l ..
+				# A catch's label counts from outside the try_table
+				x = ""
+				if (peek() ~ /^\$/) x = tk()
+				blocktype(enc)
+				n = 0
+				for (i = P; i <= NT && (T[i] in CATCHK); i += CATCHK[T[i]] < 2 ? 3 : 2) n++
+				uleb(n)
+				while (peek() in CATCHK) {
+					y = tk()
+					b(CATCHK[y])
+					if (CATCHK[y] < 2) {
+						z = tk()
+						if (enc) uleb(tagidx(z))
+					}
+					z = tk()
+					if (enc) uleb(labeldepth(z, lbl, d))
+				}
+				lbl[++d] = x
+			} else if (k == "TG") {
+				x = tk()
+				if (enc) uleb(tagidx(x))
 			} else if (k == "L") {
 				x = tk()
 				if (enc) uleb(labeldepth(x, lbl, d))
@@ -1068,7 +1105,7 @@ function swscan(   p, dep, t, v, last) {
 	last = 0
 	for (p = P; p <= NT; p++) {
 		t = T[p]
-		if (t == "block" || t == "loop" || t == "if" || t == "while" || t == "switch") dep++
+		if (t == "block" || t == "loop" || t == "if" || t == "try_table" || t == "while" || t == "switch") dep++
 		else if (t == "end") {
 			if (dep-- > 0) continue
 			if (SWN == 0) die("switch without a case")
@@ -1177,6 +1214,10 @@ function globalidx(x) {
 function funcidx(x) {
 	if (!(x in FIDX)) die("no function " x)
 	return FIDX[x]
+}
+function tagidx(x) {
+	if (!(x in TGIDX)) die("no tag " x)
+	return TGIDX[x]
 }
 function dataidx(x) {
 	if (!(x in DATAIDX)) die("no data " x)
@@ -1287,6 +1328,12 @@ function assemble(   i, k, n) {
 		limits()
 		section(5)
 	}
+	if (NTG) {
+		bto("sec")
+		uleb(NTG)
+		for (i = 0; i < NTG; i++) { b(0); uleb(TGTY[i]) }
+		section(13)
+	}
 	if (NDG) {
 		bto("sec")
 		uleb(NDG)
@@ -1381,6 +1428,7 @@ function exportdesc(i,   r) {
 	if (r in FIDX) { b(0); uleb(FIDX[r]) }
 	else if (r in GIDX) { b(3); uleb(GIDX[r]) }
 	else if (r == MEMNAME) { b(2); uleb(0) }
+	else if (r in TGIDX) { b(4); uleb(TGIDX[r]) }
 	else die("nothing named " r " to export")
 }
 
@@ -1439,6 +1487,12 @@ function namesec(   i, j, k, n) {
 		for (j = 0; j < TYNF[k]; j++) { uleb(j); str(TYFN[k, j]) }
 	}
 	subsec(10)
+	if (NTG) {
+		bto("sub")
+		uleb(NTG)
+		for (i = 0; i < NTG; i++) { uleb(i); str(TGNAME[i]) }
+		subsec(11)
+	}
 	CB = "out"
 	b(0)
 	uleb(BL["nm"])

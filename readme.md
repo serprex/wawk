@@ -65,6 +65,7 @@ import func NAME "module" "field" params -> results
 import global NAME "module" "field" [mut] type
 import memory NAME "module" "field" min [max]
 global NAME [mut] type [= code.. end]
+tag NAME params
 memory NAME min [max]
 data NAME [at=offset] "text" or bytes..
 export NAME ["as"]
@@ -102,11 +103,13 @@ Ops with no `$label` use numbers for depth. On top of those:
   `return`, `unreachable` or `br`. With no default, other values go past the `end`. `$l` is optional, the switch's
   end. Cases should be close together, as the table has an entry for each value from the least to the most
 - `br_table $a,$b,$default`
+- `throw TAG`, & `try_table $l -> types catch TAG $c catch_all $c .. end`, also `catch_ref` & `catch_all_ref`.
+  A catch's label counts from outside the try_table
 - `ref.cast &T` / `ref.cast ?T`, same for `ref.test`, `br_on_cast $l ?eq &T`
 - `select.t type` is typed select
 - loads & stores take `offset=N` `align=N`
 - `typeidx T` & `datalen D` push an i32 of a type's index & a data segment's length
 - `strlit T "text"` makes an array T (of bytes, or wider) from a data segment holding the text
 
-The module gets a name section with function, local, type, global & field names, so engine errors &
+The module gets a name section with function, local, type, global, field & tag names, so engine errors &
 stack traces read in the source's names.
