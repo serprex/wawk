@@ -1,0 +1,721 @@
+# Running the program: records, fields, special variables, print, & the input loop.
+
+global nr mut f64
+global fnr mut f64
+# $0, its fields once split, & the FS it splits by: FS when the record was read.
+# recpara is whether RS was "" then, as newlines split fields too in that case
+global rec mut ?val
+global flds mut ?vals
+global nf mut i32
+global splitok mut i32
+global recfs mut ?val
+global recpara mut i32
+# "", for fields past NF, which are strings & not uninitialized
+global emptyv mut ?val
+# special variables that are plain values, by S_ id
+global specv mut ?vals
+
+# the generated module's functions, from link
+global gbegin mut ?fv
+global gmain mut ?fv
+global gend mut ?fv
+global gsetvar mut ?fset
+# whether there are main or END actions, from comp
+global hasmain mut i32
+global hasend mut i32
+
+global exiting mut i32
+global status mut i32
+# set by exit & next, so code returns up through awk function calls to begin, main or end. run clears it
+global unwinding mut i32
+# whether main is running, as next can only be used there
+global inmain mut i32
+
+# ARGV & ENVIRON. ARGC is a special variable. argi is the next ARGV index the input loop looks at
+global argvarr mut ?arr
+global envarr mut ?arr
+global nargs mut i32
+global argi mut i32
+global sawfile mut i32
+
+# the main input, fd -1 when none is open
+global inp mut ?strm
+
+func runinit
+	16 array.new_default vals =flds
+	16 array.new_default vals =sv
+	NSPEC array.new_default vals =specv
+	strlit bytes " " S_FS setspecstr
+	strlit bytes " " S_OFS setspecstr
+	strlit bytes "\n" S_ORS setspecstr
+	strlit bytes "\n" S_RS setspecstr
+	strlit bytes "\x1c" S_SUBSEP setspecstr
+	strlit bytes "%.6g" S_CONVFMT setspecstr
+	strlit bytes "%.6g" S_OFMT setspecstr
+	specv S_RSTART 0.0 mknum array.set vals
+	specv S_RLENGTH -1.0 mknum array.set vals
+	empty struct.new str =emptyv
+	snapfs
+	struct.new_default arr =argvarr
+	struct.new_default arr =envarr
+	argvarr 0.0 mknum strlit bytes "awk" struct.new str aset
+	specv S_ARGC 1.0 mknum array.set vals
+	1 =argi
+	ref.null bytes F_IN -1 mkout =inp
+	16 array.new_default strms =strs
+end
+func setspecstr s:&bytes k:i32 specv k s struct.new str array.set vals end
+func specbytes k:i32 -> &bytes specv k array.get vals tostr end
+# notes FS & RS for splitting a new $0
+func snapfs
+	specv S_FS array.get vals =recfs
+	S_RS specbytes array.len i32.eqz =recpara
+end
+
+# Variables
+
+func specget k:i32 -> ?val
+	k S_NR i32.eq if nr mknum return end
+	k S_FNR i32.eq if fnr mknum return end
+	k S_NF i32.eq if
+		splitrec
+		nf f64.convert_i32_s mknum return
+	end
+	specv k array.get vals
+end
+func specset k:i32 v:?val
+	k S_NR i32.eq if v tonum =nr return end
+	k S_FNR i32.eq if v tonum =fnr return end
+	k S_NF i32.eq if v tonum setnf return end
+	specv k v array.set vals
+end
+
+# word s of tab, -1 if it isn't there
+func findword tab:?bytes s:?bytes -> i32
+	local i:i32 local j:i32 local k:i32 local n:i32 local m:i32
+	tab array.len =n
+	s array.len =m
+	loop $w
+		i n i32.lt_s if
+			i =j
+			loop $e j n i32.lt_s if tab j array.get_u bytes ' ' i32.ne if inc j br $e end end end
+			j i i32.sub m i32.eq if
+				tab i s m sameat if k return end
+			end
+			j 1 i32.add =i
+			inc k
+			br $w
+		end
+	end
+	-1
+end
+# tab[at..at+m) is s
+func sameat tab:?bytes at:i32 s:?bytes m:i32 -> i32
+	local i:i32
+	loop $l
+		i m i32.lt_s if
+			tab at i i32.add array.get_u bytes s i array.get_u bytes i32.ne if 0 return end
+			inc i
+			br $l
+		end
+	end
+	1
+end
+
+# name=value, the value with escapes. 0 if a isn't one
+func isassign a:?bytes -> i32
+	local i:i32 local n:i32
+	a array.len =n
+	a 0 n byteat isalpha i32.eqz if 0 return end
+	1 =i
+	loop $l a i n byteat isalnum if inc i br $l end end
+	a i n byteat '=' i32.eq if i return end
+	0
+end
+func doassign a:?bytes
+	local i:i32 local k:i32 local nm:&bytes local v:?val
+	a isassign =i
+	a 0 i slice =nm
+	a i 1 i32.add a array.len i 1 i32.add i32.sub slice unesc mkinput =v
+	spectab nm findword =k
+	k 0 i32.ge_s if
+		k v specset
+		return
+	end
+	nm findglobal =k
+	k 0 i32.ge_s if k v gsetvar call_ref fset end
+end
+
+# Fields
+
+# field number from a number
+func fieldno x:f64 -> i32
+	x 0.0 f64.lt x x f64.ne i32.or if rterr "trying to access out of range field" end
+	x 1e7 f64.gt if rterr "field number too big" end
+	x i32.trunc_f64_s
+end
+
+func field x:f64 -> ?val
+	local i:i32
+	x fieldno =i
+	i i32.eqz if rec return end
+	splitrec
+	i nf i32.gt_s if emptyv return end
+	flds i 1 i32.sub array.get vals
+end
+
+func setfield x:f64 v:?val
+	local i:i32
+	x fieldno =i
+	i i32.eqz if
+		v =rec
+		0 =splitok
+		snapfs
+		return
+	end
+	splitrec
+	i growfields
+	flds i 1 i32.sub v array.set vals
+	rebuild
+end
+
+func setnf x:f64
+	local i:i32
+	splitrec
+	x fieldno =i
+	i growfields
+	i =nf
+	rebuild
+end
+
+# NF goes up to n, with empty fields
+func growfields n:i32
+	local nb:?vals
+	n flds array.len i32.gt_s if
+		n 2 i32.mul array.new_default vals =nb
+		nb 0 flds 0 nf array.copy vals vals
+		nb =flds
+	end
+	loop $l
+		nf n i32.lt_s if
+			flds nf emptyv array.set vals
+			inc nf
+			br $l
+		end
+	end
+end
+
+# $0 from the fields joined by OFS
+func rebuild
+	local i:i32 local ofs:&bytes
+	S_OFS specbytes =ofs
+	0 =sblen
+	loop $l
+		i nf i32.lt_s if
+			i if ofs sbputs end
+			flds i array.get vals tostr sbputs
+			inc i
+			br $l
+		end
+	end
+	sbtake struct.new str =rec
+end
+func sbputs s:?bytes
+	local i:i32
+	loop $l
+		i s array.len i32.lt_s if
+			s i array.get_u bytes sbput
+			inc i
+			br $l
+		end
+	end
+end
+
+func isblank c:i32 -> i32 c ' ' i32.eq c '\t' i32.eq i32.or c '\n' i32.eq i32.or end
+
+# split $0 by FS, if it isn't yet
+func splitrec
+	local t:?vals
+	splitok if return end
+	1 =splitok
+	rec tostr recfs tostr recpara splitstr
+	flds =t
+	sv =flds
+	t =sv
+	sn =nf
+end
+
+# Splitting, for fields & split(): the pieces go in sv, sn of them
+global sv mut ?vals
+global sn mut i32
+func spadd s:?bytes from:i32 to:i32
+	local nb:?vals
+	sn sv array.len i32.ge_s if
+		sn 2 i32.mul array.new_default vals =nb
+		nb 0 sv 0 sn array.copy vals vals
+		nb =sv
+	end
+	sv sn s from to from i32.sub slice mkinput array.set vals
+	inc sn
+end
+
+# s split by fs: " " splits at runs of blanks & newlines, other single bytes at that byte,
+# "" into bytes, & longer fs at matches of it as a regex. With nl set newlines split too
+func splitstr s:&bytes fs:&bytes nl:i32
+	local n:i32 local i:i32 local j:i32 local sep:i32 local c:i32
+	0 =sn
+	fs array.len 1 i32.gt_s if
+		nl if fs nlre =fs end
+		s fs rxb splitrx
+		return
+	end
+	s array.len =n
+	n i32.eqz if return end
+	fs array.len i32.eqz if
+		loop $c
+			i n i32.lt_s if
+				s i i 1 i32.add spadd
+				inc i
+				br $c
+			end
+		end
+		return
+	end
+	fs 0 array.get_u bytes =sep
+	nl if -> i32 '\n' else -1 end =nl
+	sep ' ' i32.eq if
+		loop $f
+			loop $b i n i32.lt_s if s i array.get_u bytes isblank if inc i br $b end end end
+			i n i32.lt_s if
+				i =j
+				loop $w j n i32.lt_s if s j array.get_u bytes isblank i32.eqz if inc j br $w end end end
+				s i j spadd
+				j =i
+				br $f
+			end
+		end
+		return
+	end
+	loop $f
+		i =j
+		block $w
+			loop $c
+				j n i32.ge_s br_if $w
+				s j array.get_u bytes =c
+				c sep i32.eq c nl i32.eq i32.or br_if $w
+				inc j
+				br $c
+			end
+		end
+		s i j spadd
+		j n i32.lt_s if
+			j 1 i32.add =i
+			br $f
+		end
+	end
+end
+
+# (fs)|\n, for a regex fs in paragraph mode. The last one is kept, as fs rarely changes
+global nlfs mut ?bytes
+global nlout mut ?bytes
+func nlre fs:&bytes -> &bytes
+	local n:i32 local r:&bytes
+	nlfs ref.is_null i32.eqz if
+		nlfs fs sameb if nlout ref.as_non_null return end
+	end
+	fs array.len =n
+	n 4 i32.add array.new_default bytes =r
+	r 0 '(' array.set bytes
+	r 1 fs 0 n array.copy bytes bytes
+	r n 1 i32.add ')' array.set bytes
+	r n 2 i32.add '|' array.set bytes
+	r n 3 i32.add '\n' array.set bytes
+	fs =nlfs
+	r =nlout
+	r
+end
+
+# s split at the non-empty matches of r
+func splitrx s:&bytes r:&rx
+	local n:i32 local pos:i32 local from:i32
+	0 =sn
+	s array.len =n
+	n i32.eqz if return end
+	loop $l
+		r s pos rxexec if
+			mend mstart i32.gt_s if
+				s from mstart spadd
+				mend =from
+				mend =pos
+				br $l
+			end
+			mstart 1 i32.add =pos
+			pos n i32.le_s br_if $l
+		end
+	end
+	s from n spadd
+end
+
+# split(v, a, fs) & split(v, a, /re/): a gets the pieces from 1 on. Gives how many
+func bsplit v:?val av:?val fs:?val -> f64
+	v tostr fs tostr 0 splitstr
+	av splitfill
+end
+func bsplitre v:?val av:?val r:&rx -> f64
+	v tostr r splitrx
+	av splitfill
+end
+func splitfill av:?val -> f64
+	local i:i32
+	av ref.cast &arr aclear
+	loop $l
+		i sn i32.lt_s if
+			av i 1 i32.add f64.convert_i32_s mknum sv i array.get vals aset
+			inc i
+			br $l
+		end
+	end
+	sn f64.convert_i32_s
+end
+
+# Output
+
+func printval v:?val
+	v ref.is_null if return end
+	v ref.test &str if v ref.cast &str struct.get str s puts return end
+	v ref.cast &num struct.get num n S_OFMT numfmt puts
+end
+# print's args when they had to be all made first
+func printvals a:?vals
+	local i:i32
+	loop $l
+		i a array.len i32.lt_s if
+			i if printofs end
+			a i array.get vals printval
+			inc i
+			br $l
+		end
+	end
+	printors
+end
+func printofs S_OFS specbytes puts end
+func printors S_ORS specbytes puts end
+
+func rtexit has:i32 v:?val
+	1 =exiting
+	1 =unwinding
+	has if v tonum i32.trunc_sat_f64_s 255 i32.and =status end
+end
+
+# next from inside an awk function
+func rtnext
+	inmain i32.eqz if rterr "next used in BEGIN or END" end
+	1 =unwinding
+end
+# whether code should return, checked after each awk function call
+func unw -> i32 unwinding end
+
+# Input
+
+# opens the next operand that's a file, doing assignments on the way. 0 when there are no more
+# The operands are ARGV[1] to ARGV[ARGC-1], read as they're reached, as the program can change them
+func openinput -> i32
+	local a:?bytes local k:?val local fd:i32
+	loop $l
+		argi f64.convert_i32_s S_ARGC specget tonum f64.ge if
+			sawfile if 0 return end
+			1 =sawfile
+			empty 0 resetinput
+			1 return
+		end
+		argi f64.convert_i32_s mknum =k
+		inc argi
+		argvarr k ain i32.eqz br_if $l
+		argvarr k aget tostr =a
+		a array.len i32.eqz br_if $l
+		a isassign if
+			a doassign
+			br $l
+		end
+		1 =sawfile
+		a array.len 1 i32.eq a 0 array.get_u bytes '-' i32.eq i32.and if
+			a ref.as_non_null 0 resetinput
+			1 return
+		end
+		a a array.len memput
+		0 a array.len F_IN hostopen =fd
+		fd 0 i32.lt_s if
+			errbegin
+			say "can't open file "
+			a puts
+			errend
+		end
+		a ref.as_non_null fd resetinput
+		1 return
+	end
+	unreachable
+end
+func resetinput name:&bytes fd:i32
+	inp fd struct.set strm fd
+	inp 0 struct.set strm len
+	inp 0 struct.set strm pos
+	inp 0 struct.set strm eof
+	inp 0 struct.set strm seen
+	name S_FILENAME setspecstr
+	0.0 =fnr
+end
+
+# the next record of the main input, opening operands as needed. null at its end
+func nextline -> ?bytes
+	local r:?bytes local fd:i32
+	loop $l
+		inp struct.get strm fd 0 i32.lt_s if
+			openinput i32.eqz if ref.null bytes return end
+		end
+		inp ref.as_non_null readrec =r
+		r ref.is_null i32.eqz if r return end
+		inp struct.get strm fd =fd
+		fd if fd hostclose drop end
+		inp -1 struct.set strm fd
+		br $l
+	end
+	unreachable
+end
+
+# reads the next record into $0. 0 at the end of the input
+func nextrec -> i32
+	local r:?bytes
+	nextline =r
+	r ref.is_null if 0 return end
+	r ref.as_non_null setrec
+	1
+end
+
+# the next record of s, null at its end. RS of one byte ends records at that byte, "" at blank lines
+# (paragraph mode), & a longer RS at matches of it as a regex. RT is set to what ended the record
+func readrec s:&strm -> ?bytes
+	local rs:&bytes local r:?bytes
+	S_RS specbytes =rs
+	rs array.len 1 i32.gt_s if
+		s rs rxb readrx =r
+	else
+		rs array.len if
+			s rs 0 array.get_u bytes readch =r
+		else
+			s readpara =r
+		end
+	end
+	r ref.is_null i32.eqz if s 1 struct.set strm seen end
+	r
+end
+
+func readch s:&strm sep:i32 -> ?bytes
+	local i:i32 local buf:&bytes local pos:i32 local len:i32
+	s struct.get strm buf =buf
+	s struct.get strm pos =pos
+	s struct.get strm len =len
+	pos =i
+	loop $l
+		i len i32.lt_s if
+			buf i array.get_u bytes sep i32.eq if
+				s i 1 i32.add struct.set strm pos
+				specv S_RT specv S_RS array.get vals array.set vals
+				buf pos i pos i32.sub slice return
+			end
+			inc i
+			br $l
+		end
+		s struct.get strm eof i32.eqz if
+			i s fillin i32.sub =i
+			s struct.get strm buf =buf
+			s struct.get strm pos =pos
+			s struct.get strm len =len
+			br $l
+		end
+	end
+	# the last record needn't end with RS
+	pos len i32.lt_s if
+		s len struct.set strm pos
+		specv S_RT emptyv array.set vals
+		buf pos len pos i32.sub slice return
+	end
+	ref.null bytes
+end
+
+# paragraph mode: records end at a run of 2 or more newlines, & newlines before the first are skipped
+func readpara s:&strm -> ?bytes
+	local k:i32 local j:i32 local c:i32
+	loop $l
+		s 0 peekat '\n' i32.eq if
+			s s struct.get strm pos 1 i32.add struct.set strm pos
+			br $l
+		end
+	end
+	block $end
+		loop $l
+			s k peekat =c
+			c 0 i32.lt_s br_if $end
+			c '\n' i32.eq if
+				s k 1 i32.add peekat '\n' i32.eq if
+					k 2 i32.add =j
+					loop $n s j peekat '\n' i32.eq if inc j br $n end end
+					s k j recout return
+				end
+			end
+			inc k
+			br $l
+		end
+	end
+	# the last record, without the newline after it
+	k i32.eqz if ref.null bytes return end
+	k =j
+	s k 1 i32.sub peekat '\n' i32.eq if dec k end
+	s k j recout
+end
+
+# RS as a regex: records end at its non-empty matches. ^ only matches at the start of the input
+func readrx s:&strm r:&rx -> ?bytes
+	local buf:&bytes local pos:i32 local len:i32 local from:i32 local bol:i32 local m:i32
+	loop $l
+		s struct.get strm buf =buf
+		s struct.get strm pos =pos
+		s struct.get strm len =len
+		s struct.get strm seen if -> i32 -1 else pos end =bol
+		pos =from
+		0 =m
+		loop $e
+			from len i32.le_s if
+				r buf from len bol rxexecn if
+					mend mstart i32.gt_s if
+						1 =m
+					else
+						mstart 1 i32.add =from
+						br $e
+					end
+				end
+			end
+		end
+		# a match at the end of what's read so far might go on further
+		m if
+			mend len i32.lt_s s struct.get strm eof i32.or if
+				s mstart pos i32.sub mend pos i32.sub recout return
+			end
+		end
+		s struct.get strm eof i32.eqz if
+			s fillin drop
+			br $l
+		end
+		pos len i32.ge_s if ref.null bytes return end
+		len pos i32.sub =from
+		s from from recout return
+	end
+	unreachable
+end
+
+# byte i of s's unused bytes, reading more when needed. -1 past the end
+func peekat s:&strm i:i32 -> i32
+	local at:i32
+	loop $l
+		s struct.get strm pos i i32.add =at
+		at s struct.get strm len i32.lt_s if s struct.get strm buf at array.get_u bytes return end
+		s struct.get strm eof i32.eqz if
+			s fillin drop
+			br $l
+		end
+	end
+	-1
+end
+
+# the record in s's next k unused bytes, ended by the bytes up to j: moves past both & sets RT to the latter
+func recout s:&strm k:i32 j:i32 -> &bytes
+	local pos:i32 local buf:&bytes
+	s struct.get strm pos =pos
+	s struct.get strm buf =buf
+	specv S_RT buf pos k i32.add j k i32.sub slice struct.new str array.set vals
+	s pos j i32.add struct.set strm pos
+	buf pos k slice
+end
+
+# moves s's unused bytes to the start of its buffer & reads more after them. Gives how far they moved
+func fillin s:&strm -> i32
+	local sh:i32 local n:i32 local len:i32 local buf:&bytes local nb:&bytes
+	s struct.get strm pos =sh
+	s struct.get strm buf =buf
+	s struct.get strm len sh i32.sub =len
+	buf 0 buf sh len array.copy bytes bytes
+	s 0 struct.set strm pos
+	len 4096 i32.add buf array.len i32.gt_s if
+		buf array.len 2 i32.mul array.new_default bytes =nb
+		nb 0 buf 0 len array.copy bytes bytes
+		nb =buf
+		s buf struct.set strm buf
+	end
+	s struct.get strm fd 0 4096 hostread =n
+	n 0 i32.le_s if
+		s len struct.set strm len
+		s 1 struct.set strm eof
+		sh return
+	end
+	buf len n frommem 0 n array.copy bytes bytes
+	s len n i32.add struct.set strm len
+	sh
+end
+
+# $0 = s, as input text
+func setzero s:&bytes
+	s mkinput =rec
+	0 =splitok
+	snapfs
+end
+func setrec s:&bytes
+	s setzero
+	nr 1.0 f64.add =nr
+	fnr 1.0 f64.add =fnr
+end
+
+# Entry points for the host
+
+# the generated module's functions
+func link b:?fv m:?fv e:?fv s:?fset
+	b =gbegin
+	m =gmain
+	e =gend
+	s =gsetvar
+end
+
+# -v name=value, len bytes at 0 in memory. 0 if it isn't name=value
+func assign len:i32 -> i32
+	local a:&bytes
+	len frommem =a
+	a isassign i32.eqz if 0 return end
+	a doassign
+	1
+end
+
+# an operand, len bytes at 0 in memory: the next ARGV element
+func addarg len:i32
+	inc nargs
+	argvarr nargs f64.convert_i32_s mknum len frommem mkinput aset
+	specv S_ARGC nargs 1 i32.add f64.convert_i32_s mknum array.set vals
+end
+
+# BEGIN, the records, END. Gives the exit status
+func run -> i32
+	loadenv
+	gbegin call_ref fv
+	0 =unwinding
+	exiting i32.eqz hasmain hasend i32.or i32.and if
+		1 =inmain
+		loop $l
+			nextrec if
+				gmain call_ref fv
+				0 =unwinding
+				exiting i32.eqz br_if $l
+			end
+		end
+		0 =inmain
+	end
+	gend call_ref fv
+	closeall
+	status
+end

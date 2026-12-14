@@ -1,0 +1,89 @@
+# Syntax tree as s-expressions, one line per program item.
+# nodetab gives each kind a name:fields entry, fields saying what to print after the name:
+# a b c d a child, A B C a list, o op as a token (_ for 0), f op as a builtin name,
+# s str quoted, S str as is. A missing child prints as _
+
+func dump
+	local n:?node
+	prog struct.get node a =n
+	loop $l
+		n ref.is_null i32.eqz if
+			n dumpnode
+			'\n' putc
+			get n next =n
+			br $l
+		end
+	end
+	flush
+end
+
+func dumpnode n:?node
+	local i:i32 local c:i32
+	n ref.is_null if
+		'_' putc
+		return
+	end
+	'(' putc
+	nodetab get n kind wordat =i
+	loop $l
+		nodetab i array.get_u bytes =c
+		c ':' i32.ne if
+			c putc
+			inc i
+			br $l
+		end
+	end
+	inc i
+	loop $l
+		i nodetab array.len i32.lt_s if
+			nodetab i array.get_u bytes =c
+			c ' ' i32.ne if
+				' ' putc
+				c n dumpfield
+				inc i
+				br $l
+			end
+		end
+	end
+	')' putc
+end
+
+func dumplist n:?node
+	'(' putc
+	loop $l
+		n ref.is_null i32.eqz if
+			n dumpnode
+			get n next =n
+			n ref.is_null i32.eqz if ' ' putc end
+			br $l
+		end
+	end
+	')' putc
+end
+
+func dumpfield c:i32 n:?node
+	c 'o' i32.eq if
+		get n op if toknames get n op putword else '_' putc end
+		return
+	end
+	c 'f' i32.eq if
+		bitab get n op putword
+		return
+	end
+	c 's' i32.eq if
+		get n str putquoted
+		return
+	end
+	c 'S' i32.eq if
+		get n str puts
+		return
+	end
+	c 'a' i32.eq if get n a dumpnode return end
+	c 'b' i32.eq if get n b dumpnode return end
+	c 'c' i32.eq if get n c dumpnode return end
+	c 'd' i32.eq if get n d dumpnode return end
+	c 'A' i32.eq if get n a dumplist return end
+	c 'B' i32.eq if get n b dumplist return end
+	c 'C' i32.eq if get n c dumplist return end
+	unreachable
+end

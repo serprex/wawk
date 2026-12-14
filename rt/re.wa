@@ -1,0 +1,769 @@
+# Regexes: POSIX EREs on bytes.
+# The text is parsed to a tree of nodes, then compiled to a program run as a Pike VM: every state a match
+# could be in is kept at once & moved along the text together, so there's no backtracking.
+# Matches are leftmost-longest, as awk needs
+
+# Tree node kinds, in a node's kind. CHAR has its byte in op & SET its set number, REP its least count
+# in op & its most in line, -1 for no most. CAT & ALT have a & b, the repeats a. A null node matches ""
+enum { RX_CHAR RX_ANY RX_SET RX_BOL RX_EOL RX_CAT RX_ALT RX_STAR RX_PLUS RX_QUEST RX_REP }
+
+# Instructions, 3 ints each: op x y. CHAR x, ANY & SET x read a byte, BOL & EOL check where we are,
+# & these go on to the next instruction. SPLIT goes on to both x & y, JMP to x
+enum { I_CHAR I_ANY I_SET I_BOL I_EOL I_SPLIT I_JMP I_MATCH }
+
+# Parsing: rxs is the text, rxi where we're at, rxn its length, rxdepth how many ( are open
+global rxs mut ?bytes
+global rxi mut i32
+global rxn mut i32
+global rxdepth mut i32
+# bracket sets, 32 bytes each with a bit per byte
+global rsets mut ?bytes
+global nsets mut i32
+
+func rxerr msg:?bytes
+	errbegin
+	msg puts
+	say " in regex /"
+	rxs puts
+	'/' putc
+	errend
+end
+macro rxfail s { strlit bytes @s rxerr }
+
+func rxpeek -> i32 rxs rxi rxn byteat end
+
+func rxnode k:i32 x:?node y:?node -> &node
+	local n:&node
+	struct.new_default node =n
+	set n kind k
+	set n a x
+	set n b y
+	n
+end
+func rxleaf k:i32 op:i32 -> &node
+	local n:&node
+	struct.new_default node =n
+	set n kind k
+	set n op op
+	n
+end
+
+# alternatives split by |
+func rxalt -> ?node
+	local l:?node
+	rxcat =l
+	loop $l
+		rxpeek '|' i32.eq if
+			inc rxi
+			RX_ALT l rxcat rxnode =l
+			br $l
+		end
+	end
+	l
+end
+
+# up to a | or the ) closing a group
+func rxcat -> ?node
+	local l:?node local r:?node local c:i32
+	loop $l
+		rxpeek =c
+		c -1 i32.eq c '|' i32.eq i32.or if l return end
+		c ')' i32.eq rxdepth 0 i32.gt_s i32.and if l return end
+		rxrep =r
+		l ref.is_null if
+			r =l
+		else
+			RX_CAT l r rxnode =l
+		end
+		br $l
+	end
+	unreachable
+end
+
+# an atom & the * + ? {n,m} after it
+func rxrep -> ?node
+	local a:?node local c:i32 local n:&node
+	rxatom =a
+	loop $l
+		rxpeek =c
+		c '*' i32.eq if
+			inc rxi
+			RX_STAR a ref.null node rxnode =a
+			br $l
+		end
+		c '+' i32.eq if
+			inc rxi
+			RX_PLUS a ref.null node rxnode =a
+			br $l
+		end
+		c '?' i32.eq if
+			inc rxi
+			RX_QUEST a ref.null node rxnode =a
+			br $l
+		end
+		c '{' i32.eq if
+			rxinterval if
+				RX_REP a ref.null node rxnode =n
+				set n op rlo
+				set n line rhi
+				n =a
+				br $l
+			end
+		end
+	end
+	a
+end
+
+# the number in the text from i, with rxe set past it. Big ones stop at 1000
+global rxe mut i32
+func rxnum i:i32 -> i32
+	local v:i32
+	loop $l
+		rxs i rxn byteat isdigit if
+			v 10 i32.mul rxs i array.get_u bytes '0' i32.sub i32.add =v
+			v 1000 i32.gt_s if 1000 =v end
+			inc i
+			br $l
+		end
+	end
+	i =rxe
+	v
+end
+
+# {n}, {n,} or {n,m} at rxi: sets rlo & rhi (-1 for no most) & moves past it. 0 if it isn't one
+global rlo mut i32
+global rhi mut i32
+func rxinterval -> i32
+	local i:i32
+	rxi 1 i32.add =i
+	rxs i rxn byteat isdigit i32.eqz if 0 return end
+	i rxnum =rlo
+	rxe =i
+	rlo =rhi
+	rxs i rxn byteat ',' i32.eq if
+		inc i
+		-1 =rhi
+		rxs i rxn byteat isdigit if
+			i rxnum =rhi
+			rxe =i
+		end
+	end
+	rxs i rxn byteat '}' i32.ne if 0 return end
+	i 1 i32.add =rxi
+	rlo 255 i32.gt_s rhi 255 i32.gt_s i32.or if rxfail "repetition count too large" end
+	rhi 0 i32.ge_s rhi rlo i32.lt_s i32.and if rxfail "repetition counts out of order" end
+	1
+end
+
+func rxatom -> ?node
+	local c:i32 local a:?node
+	rxpeek =c
+	inc rxi
+	c '(' i32.eq if
+		inc rxdepth
+		rxalt =a
+		rxpeek ')' i32.ne if rxfail "missing )" end
+		inc rxi
+		dec rxdepth
+		a return
+	end
+	c '.' i32.eq if RX_ANY 0 rxleaf return end
+	c '^' i32.eq if RX_BOL 0 rxleaf return end
+	c '$' i32.eq if RX_EOL 0 rxleaf return end
+	c '[' i32.eq if rxbracket return end
+	c '{' i32.eq if
+		dec rxi
+		rxinterval if rxfail "repetition with nothing before it" end
+		inc rxi
+	end
+	c '\\' i32.eq rxi rxn i32.lt_s i32.and if
+		rxs rxi rxn escbyte =c
+		escend =rxi
+	end
+	RX_CHAR c rxleaf
+end
+
+# Brackets
+
+# adds byte c to the set at byte at of rsets
+func rsetbit at:i32 c:i32
+	local i:i32
+	c 255 i32.gt_u if return end
+	at c 3 i32.shr_u i32.add =i
+	rsets i rsets i array.get_u bytes 1 c 7 i32.and i32.shl i32.or array.set bytes
+end
+
+# a byte in a bracket: x, \x, [.x.] or [=x=]
+func rxbchar -> i32
+	local c:i32 local e:i32
+	rxpeek =c
+	inc rxi
+	c '[' i32.eq if
+		rxpeek =e
+		e '.' i32.eq e '=' i32.eq i32.or if
+			rxs rxi 2 i32.add rxn byteat e i32.eq rxs rxi 3 i32.add rxn byteat ']' i32.eq i32.and if
+				rxs rxi 1 i32.add array.get_u bytes =c
+				rxi 4 i32.add =rxi
+			end
+		end
+		c return
+	end
+	c '\\' i32.eq rxi rxn i32.lt_s i32.and if
+		rxs rxi rxn escbyte =c
+		escend =rxi
+	end
+	c
+end
+
+# whether c is in class k of alpha digit alnum upper lower space blank punct print graph cntrl xdigit
+func isclass k:i32 c:i32 -> i32
+	local up:i32 local lo:i32 local dg:i32
+	c 'A' i32.sub 26 i32.lt_u =up
+	c 'a' i32.sub 26 i32.lt_u =lo
+	c '0' i32.sub 10 i32.lt_u =dg
+	k 0 i32.eq if up lo i32.or return end
+	k 1 i32.eq if dg return end
+	k 2 i32.eq if up lo i32.or dg i32.or return end
+	k 3 i32.eq if up return end
+	k 4 i32.eq if lo return end
+	k 5 i32.eq if c ' ' i32.eq c 9 i32.sub 5 i32.lt_u i32.or return end
+	k 6 i32.eq if c ' ' i32.eq c 9 i32.eq i32.or return end
+	k 7 i32.eq if c 33 i32.sub 94 i32.lt_u up lo i32.or dg i32.or i32.eqz i32.and return end
+	k 8 i32.eq if c 32 i32.sub 95 i32.lt_u return end
+	k 9 i32.eq if c 33 i32.sub 94 i32.lt_u return end
+	k 10 i32.eq if c 32 i32.lt_u c 127 i32.eq i32.or return end
+	dg c 32 i32.or 'a' i32.sub 6 i32.lt_u i32.or
+end
+
+# [:name:] at rxi, added to the set at at
+func rxclass at:i32
+	local i:i32 local k:i32 local c:i32
+	rxi 2 i32.add =i
+	loop $l
+		i rxn i32.lt_s if
+			rxs i array.get_u bytes ':' i32.ne if
+				inc i
+				br $l
+			end
+		end
+	end
+	rxs i 1 i32.add rxn byteat ']' i32.ne if rxfail "bad [: :]" end
+	strlit bytes "alpha digit alnum upper lower space blank punct print graph cntrl xdigit"
+	rxs rxi 2 i32.add i rxi i32.sub 2 i32.sub slice findword =k
+	k 0 i32.lt_s if rxfail "unknown character class" end
+	loop $c
+		c 256 i32.lt_s if
+			k c isclass if at c rsetbit end
+			inc c
+			br $c
+		end
+	end
+	i 2 i32.add =rxi
+end
+
+# [...], the [ read
+func rxbracket -> ?node
+	local k:i32 local at:i32 local neg:i32 local first:i32 local c:i32 local d:i32 local nb:?bytes local i:i32
+	nsets =k
+	inc nsets
+	k 32 i32.mul =at
+	nsets 32 i32.mul rsets array.len i32.gt_s if
+		rsets array.len 2 i32.mul array.new_default bytes =nb
+		nb 0 rsets 0 at array.copy bytes bytes
+		nb =rsets
+	end
+	loop $z
+		i 32 i32.lt_s if
+			rsets at i i32.add 0 array.set bytes
+			inc i
+			br $z
+		end
+	end
+	rxpeek '^' i32.eq if
+		inc rxi
+		1 =neg
+	end
+	1 =first
+	loop $l
+		rxpeek =c
+		c -1 i32.eq if rxfail "missing ]" end
+		c ']' i32.eq first i32.eqz i32.and if
+			inc rxi
+			neg if
+				0 =i
+				loop $n
+					i 32 i32.lt_s if
+						rsets at i i32.add rsets at i i32.add array.get_u bytes -1 i32.xor array.set bytes
+						inc i
+						br $n
+					end
+				end
+			end
+			RX_SET k rxleaf return
+		end
+		0 =first
+		c '[' i32.eq rxs rxi 1 i32.add rxn byteat ':' i32.eq i32.and if
+			at rxclass
+			br $l
+		end
+		rxbchar =c
+		c =d
+		rxpeek '-' i32.eq if
+			rxs rxi 1 i32.add rxn byteat =d
+			d ']' i32.ne d -1 i32.ne i32.and if
+				inc rxi
+				rxbchar =d
+			else
+				c =d
+			end
+		end
+		d c i32.lt_s if rxfail "range out of order" end
+		loop $r
+			c d i32.le_s if
+				at c rsetbit
+				inc c
+				br $r
+			end
+		end
+		br $l
+	end
+	unreachable
+end
+
+# Compiling the tree: rp holds rpn instructions
+
+global rp mut ?ints
+global rpn mut i32
+func rxemit op:i32 x:i32 y:i32 -> i32
+	local nb:?ints local i:i32
+	rpn 3 i32.mul 3 i32.add rp array.len i32.gt_s if
+		rp array.len 2 i32.mul array.new_default ints =nb
+		nb 0 rp 0 rpn 3 i32.mul array.copy ints ints
+		nb =rp
+	end
+	rpn 200000 i32.gt_s if rxfail "regex too big" end
+	rpn 3 i32.mul =i
+	rp i op array.set ints
+	rp i 1 i32.add x array.set ints
+	rp i 2 i32.add y array.set ints
+	inc rpn
+	rpn 1 i32.sub
+end
+# sets x (k 1) or y (k 2) of instruction pc to v
+func rxfix pc:i32 k:i32 v:i32 rp pc 3 i32.mul k i32.add v array.set ints end
+
+func rxstar a:?node
+	local s:i32
+	I_SPLIT rpn 1 i32.add 0 rxemit =s
+	a rxgen
+	I_JMP s 0 rxemit drop
+	s 2 rpn rxfix
+end
+func rxquest a:?node
+	local s:i32
+	I_SPLIT rpn 1 i32.add 0 rxemit =s
+	a rxgen
+	s 2 rpn rxfix
+end
+
+func rxgen n:?node
+	local k:i32 local s:i32 local j:i32 local i:i32 local top:i32
+	n ref.is_null if return end
+	get n kind =k
+	k RX_CHAR i32.eq if I_CHAR get n op 0 rxemit drop return end
+	k RX_ANY i32.eq if I_ANY 0 0 rxemit drop return end
+	k RX_SET i32.eq if I_SET get n op 0 rxemit drop return end
+	k RX_BOL i32.eq if I_BOL 0 0 rxemit drop return end
+	k RX_EOL i32.eq if I_EOL 0 0 rxemit drop return end
+	k RX_CAT i32.eq if
+		get n a rxgen
+		get n b rxgen
+		return
+	end
+	k RX_ALT i32.eq if
+		I_SPLIT rpn 1 i32.add 0 rxemit =s
+		get n a rxgen
+		I_JMP 0 0 rxemit =j
+		s 2 rpn rxfix
+		get n b rxgen
+		j 1 rpn rxfix
+		return
+	end
+	k RX_STAR i32.eq if get n a rxstar return end
+	k RX_QUEST i32.eq if get n a rxquest return end
+	k RX_PLUS i32.eq if
+		rpn =top
+		get n a rxgen
+		I_SPLIT top rpn 1 i32.add rxemit drop
+		return
+	end
+	# REP: the least count of copies, then more as a* or as many a?
+	loop $l
+		i get n op i32.lt_s if
+			get n a rxgen
+			inc i
+			br $l
+		end
+	end
+	get n line 0 i32.lt_s if
+		get n a rxstar
+		return
+	end
+	loop $m
+		i get n line i32.lt_s if
+			get n a rxquest
+			inc i
+			br $m
+		end
+	end
+end
+
+func rxcomp s:&bytes -> &rx
+	local p:&ints local ss:&bytes
+	rp ref.is_null if
+		256 array.new_default ints =rp
+		256 array.new_default bytes =rsets
+	end
+	s =rxs
+	0 =rxi
+	s array.len =rxn
+	0 =rxdepth
+	0 =nsets
+	0 =rpn
+	rxalt rxgen
+	I_MATCH 0 0 rxemit drop
+	rpn 3 i32.mul array.new_default ints =p
+	p 0 rp 0 rpn 3 i32.mul array.copy ints ints
+	nsets 32 i32.mul array.new_default bytes =ss
+	ss 0 rsets 0 nsets 32 i32.mul array.copy bytes bytes
+	p ss rpn struct.new rx
+end
+
+# Matching. A thread is an instruction & where its match started. cpc & cst are the threads at the
+# current byte, npc & nst those at the next. mark says which instructions a list has, by mgen
+global cpc mut ?ints
+global cst mut ?ints
+global npc mut ?ints
+global nst mut ?ints
+global mark mut ?ints
+global stk mut ?ints
+global mgen mut i32
+# the list rxadd adds to & its length
+global lp mut ?ints
+global ls mut ?ints
+global ln mut i32
+# the match found: mstart to mend
+global mfound mut i32
+global mstart mut i32
+global mend mut i32
+# set to stop at the first match found, when only whether there's one matters
+global mbool mut i32
+# where ^ matches, -1 for nowhere
+global rxbol mut i32
+
+# room for a program of n instructions
+func rxwork n:i32
+	mark ref.is_null i32.eqz if
+		mark array.len n i32.ge_s if return end
+	end
+	n array.new_default ints =cpc
+	n array.new_default ints =cst
+	n array.new_default ints =npc
+	n array.new_default ints =nst
+	n array.new_default ints =mark
+	n 2 i32.mul 2 i32.add array.new_default ints =stk
+end
+
+# adds thread pc from st to the list, at text position at of len.
+# Follows SPLIT, JMP & anchors to the instructions that read a byte, & notes matches
+func rxadd r:&rx pc:i32 st:i32 at:i32 len:i32
+	local sp:i32 local p:&ints local op:i32 local k:i32
+	r struct.get rx p =p
+	stk 0 pc array.set ints
+	1 =sp
+	loop $l
+		sp if
+			dec sp
+			stk sp array.get ints =pc
+			mark pc array.get ints mgen i32.eq br_if $l
+			mark pc mgen array.set ints
+			pc 3 i32.mul =k
+			p k array.get ints =op
+			op I_JMP i32.eq if
+				stk sp p k 1 i32.add array.get ints array.set ints
+				inc sp
+				br $l
+			end
+			op I_SPLIT i32.eq if
+				stk sp p k 2 i32.add array.get ints array.set ints
+				stk sp 1 i32.add p k 1 i32.add array.get ints array.set ints
+				sp 2 i32.add =sp
+				br $l
+			end
+			op I_BOL i32.eq if
+				at rxbol i32.eq if
+					stk sp pc 1 i32.add array.set ints
+					inc sp
+				end
+				br $l
+			end
+			op I_EOL i32.eq if
+				at len i32.eq if
+					stk sp pc 1 i32.add array.set ints
+					inc sp
+				end
+				br $l
+			end
+			op I_MATCH i32.eq if
+				# leftmost first, then longest
+				mfound i32.eqz st mstart i32.lt_s i32.or st mstart i32.eq at mend i32.gt_s i32.and i32.or if
+					1 =mfound
+					st =mstart
+					at =mend
+				end
+				br $l
+			end
+			lp ln pc array.set ints
+			ls ln st array.set ints
+			inc ln
+			br $l
+		end
+	end
+end
+
+# Looks for r in s from byte from on. Gives whether it's there, with where in mstart & mend
+func rxexec r:&rx s:&bytes from:i32 -> i32 r s from s array.len 0 rxexecn end
+
+# the same in s's first len bytes, with ^ matching at bol only
+func rxexecn r:&rx s:&bytes from:i32 len:i32 bol:i32 -> i32
+	local pos:i32 local i:i32 local nc:i32 local pc:i32 local st:i32 local op:i32 local c:i32
+	local p:&ints local sets:&bytes local x:i32 local ok:i32 local t:?ints local op0:i32
+	r struct.get rx n rxwork
+	r struct.get rx p =p
+	r struct.get rx sets =sets
+	p 0 array.get ints =op0
+	bol =rxbol
+	0 =mfound
+	from =pos
+	inc mgen
+	0 =ln
+	cpc =lp
+	cst =ls
+	block $done
+		loop $l
+			# a new thread starting here, until there's a match: later ones can't be leftmost
+			mfound i32.eqz if
+				op0 I_BOL i32.ne pos rxbol i32.eq i32.or if r 0 pos pos len rxadd end
+			end
+			mbool mfound i32.and br_if $done
+			ln i32.eqz if
+				mfound br_if $done
+				pos len i32.ge_s br_if $done
+				op0 I_BOL i32.eq br_if $done
+				# skip to where the first byte is, when it's a plain byte
+				op0 I_CHAR i32.eq if
+					p 1 array.get ints =x
+					loop $f
+						pos 1 i32.add len i32.lt_s if
+							s pos 1 i32.add array.get_u bytes x i32.ne if
+								inc pos
+								br $f
+							end
+						end
+					end
+				end
+				inc pos
+				inc mgen
+				br $l
+			end
+			pos len i32.ge_s br_if $done
+			s pos array.get_u bytes =c
+			ln =nc
+			inc mgen
+			0 =ln
+			npc =lp
+			nst =ls
+			0 =i
+			loop $t
+				i nc i32.lt_s if
+					cst i array.get ints =st
+					# threads that started after a match found can't give the leftmost one
+					mfound st mstart i32.gt_s i32.and i32.eqz if
+						cpc i array.get ints =pc
+						p pc 3 i32.mul array.get ints =op
+						p pc 3 i32.mul 1 i32.add array.get ints =x
+						op I_ANY i32.eq =ok
+						op I_CHAR i32.eq if c x i32.eq =ok end
+						op I_SET i32.eq if
+							sets x 5 i32.shl c 3 i32.shr_u i32.add array.get_u bytes c 7 i32.and i32.shr_u 1 i32.and =ok
+						end
+						ok if r pc 1 i32.add st pos 1 i32.add len rxadd end
+					end
+					inc i
+					br $t
+				end
+			end
+			cpc =t
+			npc =cpc
+			t =npc
+			cst =t
+			nst =cst
+			t =nst
+			inc pos
+			br $l
+		end
+	end
+	mfound
+end
+
+# Regexes for generated code
+
+# regex literals by their konst number, compiled when first used
+global kre mut ?rxs
+func rxk k:i32 -> &rx
+	local nb:?rxs local r:?rx
+	kre ref.is_null if 16 array.new_default rxs =kre end
+	k kre array.len i32.ge_s if
+		kv array.len array.new_default rxs =nb
+		nb 0 kre 0 kre array.len array.copy rxs rxs
+		nb =kre
+	end
+	kre k array.get rxs =r
+	r ref.is_null if
+		kv k array.get vals tostr rxcomp =r
+		kre k r array.set rxs
+	end
+	r ref.as_non_null
+end
+
+# regexes from strings: the last 8, by text
+global rctext mut ?blist
+global rcre mut ?rxs
+global rcnext mut i32
+func rxb s:&bytes -> &rx
+	local i:i32 local t:?bytes local r:&rx
+	rctext ref.is_null if
+		8 array.new_default blist =rctext
+		8 array.new_default rxs =rcre
+	end
+	loop $l
+		i 8 i32.lt_s if
+			rctext i array.get blist =t
+			t ref.is_null i32.eqz if
+				t s sameb if rcre i array.get rxs ref.as_non_null return end
+			end
+			inc i
+			br $l
+		end
+	end
+	s rxcomp =r
+	rctext rcnext s array.set blist
+	rcre rcnext r array.set rxs
+	rcnext 1 i32.add 7 i32.and =rcnext
+	r
+end
+func rxv v:?val -> &rx v tostr rxb end
+
+# v ~ r
+func rmatch v:?val r:&rx -> i32
+	local m:i32
+	1 =mbool
+	r v tostr 0 rxexec =m
+	0 =mbool
+	m
+end
+
+# match(v, r): sets RSTART & RLENGTH, gives RSTART
+func bmatch v:?val r:&rx -> f64
+	local st:f64 local n:f64
+	-1.0 =n
+	r v tostr 0 rxexec if
+		mstart 1 i32.add f64.convert_i32_s =st
+		mend mstart i32.sub f64.convert_i32_s =n
+	end
+	specv S_RSTART st mknum array.set vals
+	specv S_RLENGTH n mknum array.set vals
+	st
+end
+
+# sub & gsub: replaces the first match of r in v, or all with all set, by rep. In rep & is what matched,
+# \& is a & & \\ a \, as POSIX says. Gives how many it replaced, the new text in subout
+global subout mut ?val
+func bsub r:&rx rep:?val v:?val all:i32 -> f64
+	local s:&bytes local t:&bytes local len:i32 local pos:i32 local last:i32 local n:i32
+	v tostr =s
+	rep tostr =t
+	s array.len =len
+	0 =sblen
+	-1 =last
+	loop $l
+		pos len i32.le_s if
+			r s pos rxexec if
+				# an empty match just after the last match doesn't count
+				mstart mend i32.eq mstart last i32.eq i32.and if
+					s pos mstart sbrange
+					mstart len i32.lt_s if s mstart array.get_u bytes sbput end
+					mstart 1 i32.add =pos
+					br $l
+				end
+				s pos mstart sbrange
+				s t subrep
+				inc n
+				mend =last
+				mend =pos
+				mstart mend i32.eq if
+					mstart len i32.lt_s if s mstart array.get_u bytes sbput end
+					mstart 1 i32.add =pos
+				end
+				all br_if $l
+			end
+		end
+	end
+	n i32.eqz if
+		v =subout
+		0.0 return
+	end
+	pos len i32.lt_s if s pos len sbrange end
+	sbtake struct.new str =subout
+	n f64.convert_i32_s
+end
+func subres -> ?val subout end
+# s[from..to) onto sb
+func sbrange s:&bytes from:i32 to:i32
+	loop $l
+		from to i32.lt_s if
+			s from array.get_u bytes sbput
+			inc from
+			br $l
+		end
+	end
+end
+# the replacement t for the match mstart..mend of s, onto sb
+func subrep s:&bytes t:&bytes
+	local i:i32 local n:i32 local c:i32
+	t array.len =n
+	loop $l
+		i n i32.lt_s if
+			t i array.get_u bytes =c
+			c '&' i32.eq if
+				s mstart mend sbrange
+				inc i
+				br $l
+			end
+			c '\\' i32.eq if
+				t i 1 i32.add n byteat =c
+				c '&' i32.eq c '\\' i32.eq i32.or if
+					c sbput
+					i 2 i32.add =i
+					br $l
+				end
+				'\\' sbput
+				inc i
+				br $l
+			end
+			c sbput
+			inc i
+			br $l
+		end
+	end
+end

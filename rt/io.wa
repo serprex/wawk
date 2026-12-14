@@ -1,0 +1,203 @@
+# Output & errors. Memory only carries bytes to & from the host: the source on the way in,
+# out's bytes when it's flushed
+
+import func hostwrite "host" "write" fd:i32 ptr:i32 len:i32
+# throws in the host, so it never returns
+import func fail "host" "fail"
+
+# out & outlen are the buffer of cur, the stream being written to, & outfd its fd.
+# stdout's & stderr's streams aren't in file.wa's table
+global out mut ?bytes
+global outlen mut i32
+global outfd mut i32
+global cur mut ?strm
+global sout mut ?strm
+global serr mut ?strm
+
+func mkout name:?bytes kind:i32 fd:i32 -> &strm
+	name kind fd 4096 array.new_default bytes 0 0 0 0 struct.new strm
+end
+
+# writes go to s from now on. stderr is written out each time it's left
+func useout s:&strm
+	cur s ref.eq if return end
+	outfd 2 i32.eq if flush end
+	cur outlen struct.set strm len
+	s =cur
+	s struct.get strm buf =out
+	s struct.get strm len =outlen
+	s struct.get strm fd =outfd
+end
+
+func flush
+	local i:i32
+	outlen i32.eqz if return end
+	loop $l
+		i outlen i32.lt_s if
+			i out i array.get_u bytes i32.store8
+			inc i
+			br $l
+		end
+	end
+	outfd 0 outlen hostwrite
+	0 =outlen
+end
+
+func putc c:i32
+	outlen out array.len i32.ge_s if flush end
+	out outlen c array.set bytes
+	inc outlen
+end
+
+func puts s:?bytes
+	local i:i32
+	loop $l
+		i s array.len i32.lt_s if
+			s i array.get_u bytes putc
+			inc i
+			br $l
+		end
+	end
+end
+
+func putint n:i32
+	n 0 i32.lt_s if
+		'-' putc
+		0 n i32.sub =n
+	end
+	n 10 i32.ge_u if n 10 i32.div_u putint end
+	n 10 i32.rem_u '0' i32.add putc
+end
+
+# s in quotes, with " \ newline & tab escaped
+func putquoted s:?bytes
+	local i:i32 local c:i32
+	'"' putc
+	loop $l
+		i s array.len i32.lt_s if
+			s i array.get_u bytes =c
+			c '"' i32.eq c '\\' i32.eq i32.or if '\\' putc end
+			c '\n' i32.eq if '\\' putc 'n' =c end
+			c '\t' i32.eq if '\\' putc 't' =c end
+			c putc
+			inc i
+			br $l
+		end
+	end
+	'"' putc
+end
+
+# where word k of a space separated table starts
+func wordat tab:?bytes k:i32 -> i32
+	local i:i32
+	loop $l
+		k if
+			tab i array.get_u bytes ' ' i32.eq if dec k end
+			inc i
+			br $l
+		end
+	end
+	i
+end
+
+func putword tab:?bytes k:i32
+	local i:i32 local c:i32
+	tab k wordat =i
+	block $done
+		loop $l
+			i tab array.len i32.ge_s br_if $done
+			tab i array.get_u bytes =c
+			c ' ' i32.eq br_if $done
+			c putc
+			inc i
+			br $l
+		end
+	end
+end
+
+# Errors go to stderr, then the host throws
+func errbegin
+	sout ref.as_non_null useout
+	flush
+	serr ref.as_non_null useout
+	say "wawk: "
+end
+func errend
+	'\n' putc
+	flush
+	sout ref.as_non_null useout
+	fail
+end
+
+func synerr msg:?bytes
+	errbegin
+	say "syntax error at source line "
+	tokline putint
+	say ": "
+	msg puts
+	errend
+end
+
+func unexpected
+	errbegin
+	say "syntax error at source line "
+	tokline putint
+	say ": unexpected "
+	toknames tok putword
+	is T_NAME is T_FUNC_NAME i32.or is T_BUILTIN i32.or is T_NUMBER i32.or if
+		' ' putc
+		tokstr puts
+	end
+	is T_STRING if
+		' ' putc
+		tokstr putquoted
+	end
+	errend
+end
+
+macro lexfail s { strlit bytes @s synerr }
+
+func runerr msg:?bytes
+	errbegin
+	msg puts
+	errend
+end
+
+# Input & files. The host reads into memory at 0, from where bytes are copied into GC arrays
+import func hostread "host" "read" fd:i32 ptr:i32 len:i32 -> i32
+# opens a file, or a command for | & cmd |, as kind F_.. says. -1 when it can't be opened
+import func hostopen "host" "open" ptr:i32 len:i32 kind:i32 -> i32
+# gives the command's exit status for pipes, else 0
+import func hostclose "host" "close" fd:i32 -> i32
+# runs a command, giving its exit status
+import func hostsystem "host" "system" ptr:i32 len:i32 -> i32
+# the environment at 0 in memory, as name=value\0 entries. Gives its length
+import func hostenv "host" "env" -> i32
+
+# copy n bytes of s to memory at 0, growing it when needed
+func memput s:?bytes n:i32
+	local i:i32 local need:i32
+	n 65535 i32.add 16 i32.shr_u memory.size i32.sub =need
+	need 0 i32.gt_s if need memory.grow drop end
+	loop $l
+		i n i32.lt_s if
+			i s i array.get_u bytes i32.store8
+			inc i
+			br $l
+		end
+	end
+end
+
+# n bytes from memory at 0
+func frommem n:i32 -> &bytes
+	local i:i32 local r:&bytes
+	n array.new_default bytes =r
+	loop $l
+		i n i32.lt_s if
+			r i i i32.load8_u array.set bytes
+			inc i
+			br $l
+		end
+	end
+	r
+end

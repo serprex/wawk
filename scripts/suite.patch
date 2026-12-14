@@ -1,0 +1,56 @@
+Changes to the outside test files that scripts/suite.js applies before running them, for
+behavior wawk opts out of or setup the suite doesn't do. Paths are under bench/private.
+Lines before the first diff are ignored by patch.
+
+ARGV[0]: GoAWK gives "", wawk gives "awk" like gawk & onetrue-awk.
+
+redfilnm: gawk's test harness passes -v srcdir=..., so read the file from the current folder.
+
+p.24 & p.48a: GoAWK ran these from its repo, so FILENAME is testdata/test.countries.
+
+--- a/goawk/gawk/argarray.ok
++++ b/goawk/gawk/argarray.ok
+@@ -1,6 +1,6 @@
+ here we have 1 argument
+ which is
+-	 
++	 awk
+ Environment variable TEST=
+ and the current input file is called ""
+ in main loop, this input file is known as "-"
+--- a/goawk/gawk/delargv.ok
++++ b/goawk/gawk/delargv.ok
+@@ -1,3 +1,3 @@
+-length of ARGV[0] is 0
++length of ARGV[0] is 3
+ length of ARGV[1] is 9
+ length of ARGV[3] is 9
+--- a/goawk/gawk/redfilnm.awk
++++ b/goawk/gawk/redfilnm.awk
+@@ -88,7 +88,7 @@
+ 
+ # srcdir is assigned on command line --- ADR
+ END {
+-	f = srcdir "/redfilnm.in"
++	f = "redfilnm.in"
+ 	for (i = 1; i < 10; i++){
+ 		while((getline < f) > 0){
+  			print $0
+--- a/goawk/output/p.24
++++ b/goawk/output/p.24
+@@ -1,5 +1,5 @@
+-testdata/test.countries Russia	8650	262	Asia
+-testdata/test.countries Canada	3852	24	North America
+-testdata/test.countries China	3692	866	Asia
+-testdata/test.countries USA	3615	219	North America
+-testdata/test.countries Brazil	3286	116	South America
++test.countries Russia	8650	262	Asia
++test.countries Canada	3852	24	North America
++test.countries China	3692	866	Asia
++test.countries USA	3615	219	North America
++test.countries Brazil	3286	116	South America
+--- a/goawk/output/p.48a
++++ b/goawk/output/p.48a
+@@ -1 +1 @@
+-testdata/test.countries 
++test.countries 

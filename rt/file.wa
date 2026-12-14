@@ -1,0 +1,246 @@
+# Files & commands: getline from them, print & printf to them, close, fflush & system, & ENVIRON.
+# Each is opened when first named & kept open by its name until close or the end.
+# Output to a command is sent to it when it's closed, input from one is read when it's opened (see wawk.js)
+
+global strs mut ?strms
+global nstrs mut i32
+
+func isout k:i32 -> i32 k F_OUT i32.eq k F_APP i32.eq i32.or k F_POUT i32.eq i32.or end
+
+# index of the open stream named s, -1 if none. out is 1 for output only, 0 for input only, -1 for either
+func findstrm s:&bytes out:i32 -> i32
+	local i:i32 local r:&strm
+	loop $l
+		i nstrs i32.lt_s if
+			strs i array.get strms ref.as_non_null =r
+			r struct.get strm name s sameb if
+				out 0 i32.lt_s r struct.get strm kind isout out i32.eq i32.or if i return end
+			end
+			inc i
+			br $l
+		end
+	end
+	-1
+end
+
+# opens s as kind k & adds it to the table. null when it can't be opened
+func openstrm s:&bytes k:i32 -> ?strm
+	local fd:i32 local r:&strm local nb:?strms
+	s s array.len memput
+	0 s array.len k hostopen =fd
+	fd 0 i32.lt_s if ref.null strm return end
+	s k fd mkout =r
+	nstrs strs array.len i32.ge_s if
+		nstrs 2 i32.mul array.new_default strms =nb
+		nb 0 strs 0 nstrs array.copy strms strms
+		nb =strs
+	end
+	strs nstrs r array.set strms
+	inc nstrs
+	r
+end
+
+# writes out what's in s's buffer
+func sflush s:&strm
+	local c:?strm
+	cur =c
+	s useout
+	flush
+	c ref.as_non_null useout
+end
+
+# all output, so a command run now sees it & its output comes after ours
+func flushall
+	local i:i32 local r:&strm
+	sout ref.as_non_null sflush
+	loop $l
+		i nstrs i32.lt_s if
+			strs i array.get strms ref.as_non_null =r
+			r struct.get strm kind isout if r sflush end
+			inc i
+			br $l
+		end
+	end
+end
+
+# closes s, giving the status of a command or 0
+func closestrm s:&strm -> i32
+	s struct.get strm kind isout if s sflush end
+	s struct.get strm kind F_POUT i32.eq if flushall end
+	s struct.get strm fd hostclose
+end
+
+# at the end: stdout first, then the rest in the order they were opened
+func closeall
+	local i:i32
+	sout ref.as_non_null sflush
+	loop $l
+		i nstrs i32.lt_s if
+			strs i array.get strms ref.as_non_null closestrm drop
+			inc i
+			br $l
+		end
+	end
+	0 =nstrs
+	flush
+end
+
+# Output. print > dest calls oredir with dest & the token (> >> or |) before writing, & odone after
+
+func oredir v:?val t:i32
+	local s:&bytes local i:i32 local k:i32 local r:?strm
+	v tostr =s
+	s 1 findstrm =i
+	i 0 i32.ge_s if
+		strs i array.get strms ref.as_non_null useout
+		return
+	end
+	t T_PIPE i32.eq if
+		F_POUT =k
+	else
+		s strlit bytes "/dev/stdout" sameb s strlit bytes "-" sameb i32.or if
+			sout ref.as_non_null useout
+			return
+		end
+		s strlit bytes "/dev/stderr" sameb if
+			serr ref.as_non_null useout
+			return
+		end
+		t T_APPEND i32.eq if -> i32 F_APP else F_OUT end =k
+	end
+	s k openstrm =r
+	r ref.is_null if
+		errbegin
+		say "can't redirect to "
+		s puts
+		errend
+	end
+	r ref.as_non_null useout
+end
+func odone sout ref.as_non_null useout end
+
+# Input
+
+# getline: k is 0 for the main input, 1 for < src & 2 for src |. tovar puts the record in grec, for
+# bgetres to give, instead of in $0. Gives 1, 0 at the end, or -1 when src can't be opened
+global grec mut ?val
+func bgetline src:?val k:i32 tovar:i32 -> i32
+	local s:&bytes local i:i32 local st:?strm local r:?bytes
+	k i32.eqz if
+		nextline =r
+		r ref.is_null if 0 return end
+		tovar if
+			r ref.as_non_null mkinput =grec
+			nr 1.0 f64.add =nr
+			fnr 1.0 f64.add =fnr
+		else
+			r ref.as_non_null setrec
+		end
+		1 return
+	end
+	src tostr =s
+	s 0 findstrm =i
+	i 0 i32.ge_s if
+		strs i array.get strms =st
+	else
+		k 2 i32.eq if flushall end
+		s k 1 i32.eq if -> i32 F_IN else F_PIN end openstrm =st
+		st ref.is_null if -1 return end
+	end
+	st ref.as_non_null readrec =r
+	r ref.is_null if 0 return end
+	k 2 i32.eq if nr 1.0 f64.add =nr end
+	tovar if
+		r ref.as_non_null mkinput =grec
+	else
+		r ref.as_non_null setzero
+	end
+	1
+end
+func bgetres -> ?val grec end
+
+# Builtins
+
+# close(name): every stream of that name. -1 when there's none
+func bclose v:?val -> f64
+	local s:&bytes local i:i32 local st:i32
+	v tostr =s
+	-1 =st
+	loop $l
+		s -1 findstrm =i
+		i 0 i32.ge_s if
+			strs i array.get strms ref.as_non_null closestrm =st
+			dec nstrs
+			strs i strs nstrs array.get strms array.set strms
+			strs nstrs ref.null strm array.set strms
+			br $l
+		end
+	end
+	st f64.convert_i32_s
+end
+
+# fflush() flushes all output, fflush(name) that stream. -1 when it isn't open for output
+func bfflush v:?val has:i32 -> f64
+	local s:&bytes local i:i32
+	has i32.eqz if
+		flushall
+		0.0 return
+	end
+	v tostr =s
+	s 1 findstrm =i
+	i 0 i32.ge_s if
+		strs i array.get strms ref.as_non_null sflush
+		0.0 return
+	end
+	s strlit bytes "/dev/stdout" sameb s strlit bytes "-" sameb i32.or if
+		sout ref.as_non_null sflush
+		0.0 return
+	end
+	s strlit bytes "/dev/stderr" sameb if 0.0 return end
+	-1.0
+end
+
+func bsystem v:?val -> f64
+	local s:&bytes
+	v tostr =s
+	flushall
+	s s array.len memput
+	0 s array.len hostsystem f64.convert_i32_s
+end
+
+# ARGV (k 0) & ENVIRON (k 1), which are the runtime's
+func sparr k:i32 -> ?val
+	k if envarr return end
+	argvarr
+end
+
+# ENVIRON from the host's name=value\0 entries
+func loadenv
+	local n:i32 local i:i32 local j:i32 local e:i32 local c:i32 local b:&bytes
+	hostenv =n
+	n frommem =b
+	loop $l
+		i n i32.lt_s if
+			i =j
+			-1 =e
+			block $end
+				loop $m
+					j n i32.ge_s br_if $end
+					b j array.get_u bytes =c
+					c i32.eqz br_if $end
+					e 0 i32.lt_s c '=' i32.eq i32.and if j =e end
+					inc j
+					br $m
+				end
+			end
+			e 0 i32.ge_s if
+				envarr
+				b i e i i32.sub slice struct.new str
+				b e 1 i32.add j e 1 i32.add i32.sub slice mkinput
+				aset
+			end
+			j 1 i32.add =i
+			br $l
+		end
+	end
+end

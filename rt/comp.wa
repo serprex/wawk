@@ -1,0 +1,1841 @@
+# Compiles the syntax tree to a wasm module.
+# The module starts with the header from main.wa: our types, & imports of the runtime funcs it calls.
+# It has begin, main & end, then the awk functions, then setvar k v to set global k. compile leaves its bytes at 0 in memory
+
+# wasm opcodes
+const W_UNREACHABLE 0x00
+const W_BLOCK 0x02
+const W_LOOP 0x03
+const W_IF 0x04
+const W_ELSE 0x05
+const W_END 0x0b
+const W_BR 0x0c
+const W_BR_IF 0x0d
+const W_RETURN 0x0f
+const W_CALL 0x10
+const W_DROP 0x1a
+const W_LOCAL_GET 0x20
+const W_LOCAL_SET 0x21
+const W_LOCAL_TEE 0x22
+const W_GLOBAL_GET 0x23
+const W_GLOBAL_SET 0x24
+const W_I32_CONST 0x41
+const W_F64_CONST 0x44
+const W_I32_EQZ 0x45
+const W_I32_EQ 0x46
+const W_F64_NE 0x62
+const W_F64_NEG 0x9a
+const W_F64_TRUNC 0x9d
+const W_F64_SQRT 0x9f
+const W_F64_ADD 0xa0
+const W_F64_SUB 0xa1
+const W_F64_MUL 0xa2
+const W_F64_CONVERT_I32_U 0xb8
+const W_REF_NULL 0xd0
+const W_REF_IS_NULL 0xd1
+const W_I32_ADD 0x6a
+const W_I32_GE_S 0x4e
+const W_I32_GT_S 0x4a
+const W_F64_CONVERT_I32_S 0xb7
+const W_STRUCT_NEW_DEFAULT 1
+const W_ARRAY_GET 11
+const W_ARRAY_LEN 15
+const W_GC 0xfb
+const W_ARRAY_NEW_FIXED 8
+const W_EMPTY 0x40
+const W_I32 0x7f
+const W_F64 0x7c
+const W_REFNULL 0x63
+
+# error at node n's line: n cerr "message", see comperr
+macro cerr s { strlit bytes @s comperr }
+
+# What an expression leaves: a ?val, an f64, an i32 truth value, or nothing
+enum { K_VAL K_NUM K_BOOL K_NONE }
+
+# Scratch locals of each function, after an awk function's params: NTMP each of f64, ?val, i32 & ?vals
+const NTMP 16
+global lbase mut i32
+
+# Emitting. eb is the buffer being written
+global eb mut ?bytes
+global elen mut i32
+
+func eroom n:i32
+	local nb:?bytes
+	n eb array.len i32.gt_s if
+		n 2 i32.mul array.new_default bytes =nb
+		nb 0 eb 0 elen array.copy bytes bytes
+		nb =eb
+	end
+end
+func e1 c:i32
+	elen 1 i32.add eroom
+	eb elen c array.set bytes
+	inc elen
+end
+func euleb n:i32
+	loop $l
+		n 128 i32.ge_u if
+			n 127 i32.and 128 i32.or e1
+			n 7 i32.shr_u =n
+			br $l
+		end
+	end
+	n e1
+end
+func esleb n:i32
+	loop $l
+		n -64 i32.lt_s n 63 i32.gt_s i32.or if
+			n 127 i32.and 128 i32.or e1
+			n 7 i32.shr_s =n
+			br $l
+		end
+	end
+	n 127 i32.and e1
+end
+func ef64 x:f64
+	local b:i64 local i:i32
+	x i64.reinterpret_f64 =b
+	loop $l
+		i 8 i32.lt_s if
+			b i32.wrap_i64 255 i32.and e1
+			b i64.const 8 i64.shr_u =b
+			inc i
+			br $l
+		end
+	end
+end
+# the first n bytes of s
+func ebytes s:?bytes n:i32
+	elen n i32.add eroom
+	eb elen s 0 n array.copy bytes bytes
+	elen n i32.add =elen
+end
+func estr s:?bytes
+	s array.len euleb
+	s s array.len ebytes
+end
+# 5 bytes for a size that epatch fills in, once what it's the size of is written after them
+func ereserve -> i32
+	elen
+	128 e1 128 e1 128 e1 128 e1 0 e1
+end
+func epatch at:i32
+	local n:i32 local i:i32
+	elen at i32.sub 5 i32.sub =n
+	loop $l
+		i 4 i32.lt_s if
+			eb at i i32.add n 127 i32.and 128 i32.or array.set bytes
+			n 7 i32.shr_u =n
+			inc i
+			br $l
+		end
+	end
+	eb at 4 i32.add n array.set bytes
+end
+
+func ecall f:i32 W_CALL e1 f euleb end
+func econst k:i32 W_I32_CONST e1 k esleb end
+func efconst x:f64 W_F64_CONST e1 x ef64 end
+func evalty W_REFNULL e1 typeidx val esleb end
+# pushes a null ?val
+func enull W_REF_NULL e1 typeidx val esleb end
+func elocal op:i32 k:i32 op e1 k euleb end
+
+# Blocks. bdepth is how many are open; a block's level is bdepth just inside it,
+# & br to level l from depth d is br d-l
+global bdepth mut i32
+func eopen op:i32 -> i32
+	op e1
+	W_EMPTY e1
+	inc bdepth
+	bdepth
+end
+func eend
+	W_END e1
+	dec bdepth
+end
+func ebr op:i32 l:i32
+	op e1
+	bdepth l i32.sub euleb
+end
+
+# Scratch locals, taken & given back in stack order
+global ntf mut i32
+global ntv mut i32
+func newf -> i32
+	ntf NTMP i32.ge_s if rterr "expression too deep" end
+	ntf lbase i32.add
+	inc ntf
+end
+func newv -> i32
+	ntv NTMP i32.ge_s if rterr "expression too deep" end
+	ntv NTMP i32.add lbase i32.add
+	inc ntv
+end
+global nti mut i32
+global ntk mut i32
+func newi -> i32
+	nti NTMP i32.ge_s if rterr "expression too deep" end
+	nti NTMP 2 i32.mul i32.add lbase i32.add
+	inc nti
+end
+func newk -> i32
+	ntk NTMP i32.ge_s if rterr "expression too deep" end
+	ntk NTMP 3 i32.mul i32.add lbase i32.add
+	inc ntk
+end
+func freef dec ntf end
+func freev dec ntv end
+func freei dec nti end
+func freek dec ntk end
+# declares the scratch locals, at the start of a function's code
+func elocals
+	0 =ntf
+	0 =ntv
+	0 =nti
+	0 =ntk
+	4 euleb
+	NTMP euleb W_F64 e1
+	NTMP euleb evalty
+	NTMP euleb W_I32 e1
+	NTMP euleb W_REFNULL e1 typeidx vals esleb
+end
+
+# Globals of the module: awk's, by name, & i32s for range patterns, which have a null name.
+# gkind says what each is used as, see V_
+global gnames mut ?blist
+global gkind mut ?ints
+global ng mut i32
+func findglobal s:?bytes -> i32
+	local i:i32 local g:?bytes
+	loop $l
+		i ng i32.lt_s if
+			gnames i array.get blist =g
+			g ref.is_null i32.eqz if
+				g array.len s array.len i32.eq if
+					g 0 s s array.len sameat if i return end
+				end
+			end
+			inc i
+			br $l
+		end
+	end
+	-1
+end
+func addglobal s:?bytes -> i32
+	local nb:?blist local nk:?ints
+	ng gnames array.len i32.ge_s if
+		ng 2 i32.mul array.new_default blist =nb
+		nb 0 gnames 0 ng array.copy blist blist
+		nb =gnames
+		ng 2 i32.mul array.new_default ints =nk
+		nk 0 gkind 0 ng array.copy ints ints
+		nk =gkind
+	end
+	gnames ng s array.set blist
+	inc ng
+	ng 1 i32.sub
+end
+func globalof s:?bytes -> i32
+	local k:i32
+	s findglobal =k
+	k 0 i32.ge_s if k return end
+	s addglobal
+end
+
+# Awk functions: the N_FUNC items of the program, counted in order
+func funcat i:i32 -> ?node
+	local n:?node
+	prog struct.get node a =n
+	loop $l
+		n ref.is_null i32.eqz if
+			get n kind N_FUNC i32.eq if
+				i i32.eqz if n return end
+				dec i
+			end
+			get n next =n
+			br $l
+		end
+	end
+	ref.null node
+end
+func sameb a:?bytes b:?bytes -> i32
+	a array.len b array.len i32.ne if 0 return end
+	a 0 b b array.len sameat
+end
+# index of function s, -1 when there isn't one
+func findfunc s:?bytes -> i32
+	local i:i32 local f:?node
+	loop $l
+		i funcat =f
+		f ref.is_null i32.eqz if
+			get f str s sameb if i return end
+			inc i
+			br $l
+		end
+	end
+	-1
+end
+# the awk function being compiled, & whether one is
+global curf mut ?node
+func infunc -> i32 curfn N_FUNC i32.eq end
+# local index of param s of the awk function being compiled, or -1
+func paramof s:?bytes -> i32
+	local p:?node local i:i32
+	infunc i32.eqz if -1 return end
+	get curf a =p
+	loop $l
+		p ref.is_null i32.eqz if
+			get p str s sameb if i return end
+			inc i
+			get p next =p
+			br $l
+		end
+	end
+	-1
+end
+# the node of param s, or null
+func paramnode s:?bytes -> ?node
+	local p:?node
+	infunc i32.eqz if ref.null node return end
+	get curf a =p
+	loop $l
+		p ref.is_null i32.eqz if
+			get p str s sameb if p return end
+			get p next =p
+			br $l
+		end
+	end
+	ref.null node
+end
+
+# Kinds of names. A name is a scalar or an array in the whole program, & which one is found before
+# compiling: from how it's used, & from what's passed to what param (unify). Names never used either way
+# are scalars. Params keep theirs in their node's op, globals in gkind
+enum { V_ANY V_SCALAR V_ARRAY }
+
+# kind of the name in var node v, where it is
+func kindof v:?node -> i32
+	local p:?node local g:i32
+	get v str paramnode =p
+	p ref.is_null i32.eqz if get p op return end
+	spectab get v str findword 0 i32.ge_s if V_SCALAR return end
+	get v str sparrof 0 i32.ge_s if V_ARRAY return end
+	get v str findfunc 0 i32.ge_s if V_SCALAR return end
+	# globalof can grow gkind, so it goes first
+	get v str globalof =g
+	gkind g array.get ints
+end
+func setkind v:?node k:i32
+	local p:?node local g:i32
+	get v str paramnode =p
+	p ref.is_null i32.eqz if
+		set p op k
+		return
+	end
+	get v str globalof =g
+	gkind g k array.set ints
+end
+# ARGV & ENVIRON are arrays of the runtime's: 0 & 1, -1 for other names
+func sparrof s:?bytes -> i32 strlit bytes "ARGV ENVIRON" s findword end
+
+func isarray v:?node -> i32
+	get v kind N_VAR i32.eq if v kindof V_ARRAY i32.eq return end
+	0
+end
+
+# error at v's line: msg, then v's name in quotes
+func nameerr v:?node msg:?bytes
+	errbegin
+	say "source line "
+	get v line putint
+	say ": "
+	msg puts
+	' ' putc
+	get v str putquoted
+	errend
+end
+
+# var node v is used as kind k
+func use v:?node k:i32
+	local h:i32
+	get v str paramof 0 i32.lt_s if
+		get v str findfunc 0 i32.ge_s if v cerr "a function's name used as a variable" end
+		spectab get v str findword 0 i32.ge_s if
+			k V_ARRAY i32.eq if v strlit bytes "can't use a special variable as an array:" nameerr end
+			return
+		end
+	end
+	v kindof =h
+	h V_ANY i32.eq if
+		v k setkind
+		return
+	end
+	h k i32.ne if
+		k V_ARRAY i32.eq if v strlit bytes "can't use scalar as array:" nameerr end
+		v strlit bytes "can't use array as scalar:" nameerr
+	end
+end
+
+# the names in list n & under it. A bare name passed to an awk function is left to unify
+func names n:?node
+	loop $l
+		n ref.is_null i32.eqz if
+			n names1
+			get n next =n
+			br $l
+		end
+	end
+end
+func names1 n:?node
+	local k:i32 local a:?node
+	get n kind =k
+	k N_FUNC i32.eq if
+		N_FUNC =curfn
+		n =curf
+		get n b names
+		0 =curfn
+		return
+	end
+	k N_VAR i32.eq if
+		n V_SCALAR use
+		return
+	end
+	k N_INDEX i32.eq k N_DELETE i32.eq i32.or if
+		get n a V_ARRAY use
+		get n b names
+		return
+	end
+	k N_IN i32.eq if
+		get n a names
+		get n b V_ARRAY use
+		return
+	end
+	k N_FORIN i32.eq if
+		get n a V_SCALAR use
+		get n b V_ARRAY use
+		get n c names
+		return
+	end
+	k N_CALL i32.eq if
+		get n a =a
+		loop $a
+			a ref.is_null i32.eqz if
+				get a kind N_VAR i32.ne if a names1 end
+				get a next =a
+				br $a
+			end
+		end
+		return
+	end
+	k N_BUILTIN i32.eq if
+		get n a =a
+		get n op B_SPLIT i32.eq if
+			a ref.is_null i32.eqz if
+				a names1
+				get a next =a
+				a ref.is_null i32.eqz if
+					get a kind N_VAR i32.ne if a cerr "split's second argument has to be an array" end
+					a V_ARRAY use
+					get a next names
+				end
+			end
+			return
+		end
+		# length(a) can be either
+		get n op B_LENGTH i32.eq a ref.is_null i32.eqz i32.and if
+			get a kind N_VAR i32.eq if return end
+		end
+		a names
+		return
+	end
+	get n a names
+	get n b names
+	get n c names
+	get n d names
+end
+
+# gives an arg that's a bare name & the param it's passed to the same kind. unichg says if one changed
+global unichg mut i32
+func unify n:?node
+	local k:i32 local fi:i32 local a:?node local p:?node local ka:i32 local kp:i32
+	loop $l
+		n ref.is_null i32.eqz if
+			get n kind =k
+			k N_FUNC i32.eq if
+				N_FUNC =curfn
+				n =curf
+				get n b unify
+				0 =curfn
+			else
+				k N_CALL i32.eq if
+					get n str findfunc =fi
+					fi 0 i32.ge_s if
+						get n a =a
+						fi funcat struct.get node a =p
+						loop $a
+							a ref.is_null i32.eqz p ref.is_null i32.eqz i32.and if
+								get a kind N_VAR i32.eq if
+									a kindof =ka
+									get p op =kp
+									ka kp i32.ne if
+										ka V_ANY i32.eq if
+											a kp setkind
+											1 =unichg
+										else
+											kp V_ANY i32.eq if
+												set p op ka
+												1 =unichg
+											else
+												ka V_ARRAY i32.eq if a strlit bytes "can't pass array as scalar param:" nameerr end
+												a strlit bytes "can't pass scalar as array param:" nameerr
+											end
+										end
+									end
+								end
+								get a next =a
+								get p next =p
+								br $a
+							end
+						end
+					end
+				end
+				get n a unify
+				get n b unify
+				get n c unify
+				get n d unify
+			end
+			get n next =n
+			br $l
+		end
+	end
+end
+
+# Errors, at the node's source line
+func comperr n:?node msg:?bytes
+	errbegin
+	say "source line "
+	get n line putint
+	say ": "
+	msg puts
+	errend
+end
+func unsupported n:?node
+	local i:i32 local c:i32
+	errbegin
+	say "source line "
+	get n line putint
+	say ": "
+	get n kind N_BUILTIN i32.eq if
+		bitab get n op putword
+	else
+		nodetab get n kind wordat =i
+		loop $l
+			nodetab i array.get_u bytes =c
+			c ':' i32.ne if
+				c putc
+				inc i
+				br $l
+			end
+		end
+		get n op if
+			' ' putc
+			toknames get n op putword
+		end
+	end
+	say " isn't supported yet"
+	errend
+end
+
+# Expressions
+
+# compiles n to leave what want says
+func cx n:?node want:i32
+	n want cnat want conv
+end
+
+# turns the top of the stack from have to want
+func conv have:i32 want:i32
+	have want i32.eq if return end
+	want K_NONE i32.eq if W_DROP e1 return end
+	have K_NUM i32.eq if
+		want K_VAL i32.eq if imp_mknum ecall return end
+		0.0 efconst
+		W_F64_NE e1
+		return
+	end
+	have K_VAL i32.eq if
+		want K_NUM i32.eq if imp_tonum ecall return end
+		imp_tobool ecall
+		return
+	end
+	W_F64_CONVERT_I32_U e1
+	want K_VAL i32.eq if imp_mknum ecall end
+end
+
+func eblocktype k:i32
+	k K_VAL i32.eq if evalty return end
+	k K_NUM i32.eq if W_F64 e1 return end
+	k K_BOOL i32.eq if W_I32 e1 return end
+	W_EMPTY e1
+end
+
+# compiles n, leaving what it makes most easily. want is a hint. Gives the kind it left
+func cnat n:?node want:i32 -> i32
+	local k:i32 local op:i32 local t:i32
+	get n kind =k
+	get n op =op
+	k N_NUM i32.eq if
+		get n num efconst
+		K_NUM return
+	end
+	k N_STR i32.eq if
+		get n str addkonst econst
+		imp_konst ecall
+		K_VAL return
+	end
+	k N_GROUP i32.eq if
+		get n a struct.get node next ref.is_null i32.eqz if n cerr "a list in ( ) only goes before in" end
+		get n a want cnat return
+	end
+	k N_VAR i32.eq k N_FIELD i32.eq i32.or k N_INDEX i32.eq i32.or if
+		n -1 lget
+		K_VAL return
+	end
+	k N_ASSIGN i32.eq if n want cassign return end
+	k N_PRE i32.eq k N_POST i32.eq i32.or if n want cincr return end
+	k N_COND i32.eq if
+		want =t
+		want K_NONE i32.eq if K_NONE =t end
+		get n a K_BOOL cx
+		W_IF e1
+		t eblocktype
+		inc bdepth
+		get n b t cx
+		W_ELSE e1
+		get n c t cx
+		eend
+		t return
+	end
+	k N_UNARY i32.eq if
+		op T_NOT i32.eq if
+			get n a K_BOOL cx
+			W_I32_EQZ e1
+			K_BOOL return
+		end
+		get n a K_NUM cx
+		op T_SUB i32.eq if W_F64_NEG e1 end
+		K_NUM return
+	end
+	k N_CONCAT i32.eq if
+		get n a K_VAL cx
+		get n b K_VAL cx
+		imp_concat ecall
+		K_VAL return
+	end
+	k N_BINARY i32.eq if n cbinary return end
+	k N_IN i32.eq if
+		get n b carr
+		get n a ckey
+		imp_ain ecall
+		K_BOOL return
+	end
+	# /re/ alone is $0 ~ /re/
+	k N_REGEX i32.eq if
+		0.0 efconst
+		imp_field ecall
+		n crx
+		imp_rmatch ecall
+		K_BOOL return
+	end
+	k N_BUILTIN i32.eq if n cbuiltin return end
+	k N_CALL i32.eq if n ccall return end
+	k N_GETLINE i32.eq if n cgetline return end
+	n unsupported
+	unreachable
+end
+
+# how long a list is
+func listlen a:?node -> i32
+	local i:i32
+	loop $l
+		a ref.is_null i32.eqz if
+			inc i
+			get a next =a
+			br $l
+		end
+	end
+	i
+end
+
+# the values of list a, in an array
+func carray a:?node
+	local i:i32
+	loop $l
+		a ref.is_null i32.eqz if
+			a K_VAL cx
+			inc i
+			get a next =a
+			br $l
+		end
+	end
+	W_GC e1
+	W_ARRAY_NEW_FIXED e1
+	typeidx vals euleb
+	i euleb
+end
+
+# f(args): params with no arg are null. Arrays go by reference, as the array itself.
+# After the call, returns if exit or next ran in it
+func ccall n:?node -> i32
+	local fi:i32 local f:?node local a:?node local p:?node
+	get n str paramof 0 i32.ge_s if n cerr "can't call a parameter as a function" end
+	get n str findfunc =fi
+	fi 0 i32.lt_s if n cerr "calling an undefined function" end
+	fi funcat =f
+	get n a listlen get f a listlen i32.gt_s if n cerr "too many arguments in a function call" end
+	get n a =a
+	get f a =p
+	loop $l
+		p ref.is_null i32.eqz if
+			a ref.is_null if
+				enull
+			else
+				get p op V_ARRAY i32.eq if
+					get a kind N_VAR i32.ne if a cerr "can't pass scalar as array param" end
+					a carr
+				else
+					a K_VAL cx
+				end
+				get a next =a
+			end
+			get p next =p
+			br $l
+		end
+	end
+	imp_count 3 i32.add fi i32.add ecall
+	imp_unw ecall
+	W_IF e1
+	W_EMPTY e1
+	infunc if enull end
+	W_RETURN e1
+	W_END e1
+	K_VAL
+end
+
+# n has from lo to hi args
+func argcount n:?node lo:i32 hi:i32
+	local k:i32
+	get n a listlen =k
+	k lo i32.lt_s k hi i32.gt_s i32.or if
+		errbegin
+		say "source line "
+		get n line putint
+		say ": "
+		bitab get n op putword
+		say " takes "
+		lo putint
+		lo hi i32.ne if
+			say " to "
+			hi putint
+		end
+		say " arguments"
+		errend
+	end
+end
+
+func cbuiltin n:?node -> i32
+	local op:i32 local a:?node
+	get n op =op
+	get n a =a
+	op B_LENGTH i32.eq if
+		n 0 1 argcount
+		a ref.is_null i32.eqz if
+			a isarray if
+				a carr
+				imp_alen ecall
+				K_NUM return
+			end
+		end
+		a ref.is_null if
+			0.0 efconst
+			imp_field ecall
+		else
+			a K_VAL cx
+		end
+		imp_blength ecall
+		K_NUM return
+	end
+	op B_SUBSTR i32.eq if
+		n 2 3 argcount
+		a K_VAL cx
+		get a next =a
+		a K_NUM cx
+		get a next =a
+		a ref.is_null if
+			1.0 0.0 f64.div efconst
+		else
+			a K_NUM cx
+		end
+		imp_bsubstr ecall
+		K_VAL return
+	end
+	op B_INDEX i32.eq if
+		n 2 2 argcount
+		a K_VAL cx
+		get a next K_VAL cx
+		imp_bindex ecall
+		K_NUM return
+	end
+	op B_TOLOWER i32.eq op B_TOUPPER i32.eq i32.or if
+		n 1 1 argcount
+		a K_VAL cx
+		op B_TOLOWER i32.eq if -> i32 imp_btolower else imp_btoupper end ecall
+		K_VAL return
+	end
+	op B_INT i32.eq if
+		n 1 1 argcount
+		a K_NUM cx
+		W_F64_TRUNC e1
+		K_NUM return
+	end
+	op B_SQRT i32.eq if
+		n 1 1 argcount
+		a K_NUM cx
+		W_F64_SQRT e1
+		K_NUM return
+	end
+	# one number in, one out
+	op B_SIN i32.eq op B_COS i32.eq i32.or op B_EXP i32.eq i32.or op B_LOG i32.eq i32.or if
+		n 1 1 argcount
+		a K_NUM cx
+		op B_SIN i32.eq if imp_fsin ecall end
+		op B_COS i32.eq if imp_fcos ecall end
+		op B_EXP i32.eq if imp_fexp ecall end
+		op B_LOG i32.eq if imp_flog ecall end
+		K_NUM return
+	end
+	op B_ATAN2 i32.eq if
+		n 2 2 argcount
+		a K_NUM cx
+		get a next K_NUM cx
+		imp_fatan2 ecall
+		K_NUM return
+	end
+	op B_RAND i32.eq if
+		n 0 0 argcount
+		imp_brand ecall
+		K_NUM return
+	end
+	op B_SRAND i32.eq if
+		n 0 1 argcount
+		a ref.is_null if
+			0.0 efconst
+			0 econst
+		else
+			a K_NUM cx
+			1 econst
+		end
+		imp_bsrand ecall
+		K_NUM return
+	end
+	op B_SPLIT i32.eq if
+		n 2 3 argcount
+		a K_VAL cx
+		get a next carr
+		get a next struct.get node next =a
+		a ref.is_null if
+			S_FS econst
+			imp_specget ecall
+			imp_bsplit ecall
+			K_NUM return
+		end
+		get a kind N_REGEX i32.eq if
+			a crx
+			imp_bsplitre ecall
+			K_NUM return
+		end
+		a K_VAL cx
+		imp_bsplit ecall
+		K_NUM return
+	end
+	op B_MATCH i32.eq if
+		n 2 2 argcount
+		a K_VAL cx
+		get a next crx
+		imp_bmatch ecall
+		K_NUM return
+	end
+	op B_SUB i32.eq op B_GSUB i32.eq i32.or if
+		n 2 3 argcount
+		n csub
+		K_NUM return
+	end
+	op B_SPRINTF i32.eq if
+		n 1 1000000 argcount
+		a carray
+		imp_bsprintf ecall
+		K_VAL return
+	end
+	op B_SYSTEM i32.eq op B_CLOSE i32.eq i32.or if
+		n 1 1 argcount
+		a K_VAL cx
+		op B_SYSTEM i32.eq if -> i32 imp_bsystem else imp_bclose end ecall
+		K_NUM return
+	end
+	op B_FFLUSH i32.eq if
+		n 0 1 argcount
+		a ref.is_null if
+			enull
+			0 econst
+		else
+			a K_VAL cx
+			1 econst
+		end
+		imp_bfflush ecall
+		K_NUM return
+	end
+	n unsupported
+	unreachable
+end
+
+# getline [var] [< file], cmd | getline [var]: 1, 0 at the end, or -1 when the file or command
+# can't be opened. var is set only when a record was read
+func cgetline n:?node -> i32
+	local op:i32 local v:?node local t:i32 local s:i32
+	get n op =op
+	get n a =v
+	# var's field number or key is made first, even when nothing is read, as gawk does
+	-1 =t
+	v ref.is_null i32.eqz if v lprep =t end
+	op if get n b K_VAL cx else enull end
+	op T_LT i32.eq if -> i32 1 else op T_PIPE i32.eq if -> i32 2 else 0 end end econst
+	v ref.is_null i32.eqz econst
+	imp_bgetline ecall
+	v ref.is_null i32.eqz if
+		newi =s
+		W_LOCAL_TEE s elocal
+		0 econst
+		W_I32_GT_S e1
+		W_IF eopen drop
+		v t lsetpre
+		imp_bgetres ecall
+		v lset
+		v t lfree
+		eend
+		W_LOCAL_GET s elocal
+		freei
+	end
+	W_F64_CONVERT_I32_S e1
+	K_NUM
+end
+
+# sub(re, rep, target) & gsub: target, $0 when it's left out, is set only when something was replaced
+func csub n:?node
+	local a:?node local tg:?node local z:?node local t:i32 local f:i32 local lv:i32
+	get n a =a
+	get a next struct.get node next =tg
+	tg ref.is_null if
+		N_FIELD mknode =tg
+		set tg line { get n line }
+		N_NUM mknode =z
+		set tg a z
+	end
+	tg islvalue =lv
+	-1 =t
+	lv if tg lprep =t end
+	a crx
+	get a next K_VAL cx
+	lv if tg t lget else tg K_VAL cx end
+	get n op B_GSUB i32.eq econst
+	imp_bsub ecall
+	newf =f
+	W_LOCAL_TEE f elocal
+	lv if
+		0.0 efconst
+		W_F64_NE e1
+		W_IF eopen drop
+		tg t lsetpre
+		imp_subres ecall
+		tg lset
+		eend
+	else
+		W_DROP e1
+	end
+	W_LOCAL_GET f elocal
+	freef
+	tg t lfree
+end
+
+# whether n surely makes a number, so a compare with it & another such is numeric
+func isnumexpr n:?node -> i32
+	local k:i32 local op:i32
+	get n kind =k
+	get n op =op
+	k N_NUM i32.eq k N_UNARY i32.eq i32.or k N_PRE i32.eq i32.or k N_POST i32.eq i32.or if 1 return end
+	k N_ASSIGN i32.eq if op T_ASSIGN i32.ne return end
+	k N_GROUP i32.eq if get n a isnumexpr return end
+	k N_BINARY i32.eq if op T_MATCH i32.ne op T_NOMATCH i32.ne i32.and return end
+	k N_BUILTIN i32.eq if
+		op B_LENGTH i32.eq op B_INDEX i32.eq i32.or
+		# sin to srand
+		op B_SIN i32.sub 8 i32.le_u i32.or return
+	end
+	0
+end
+
+# f64 op of an arithmetic token, for op & op=
+func earith t:i32
+	t T_ADD i32.eq t T_ADD_ASSIGN i32.eq i32.or if W_F64_ADD e1 return end
+	t T_SUB i32.eq t T_SUB_ASSIGN i32.eq i32.or if W_F64_SUB e1 return end
+	t T_MUL i32.eq t T_MUL_ASSIGN i32.eq i32.or if W_F64_MUL e1 return end
+	t T_DIV i32.eq t T_DIV_ASSIGN i32.eq i32.or if imp_fdiv ecall return end
+	t T_MOD i32.eq t T_MOD_ASSIGN i32.eq i32.or if imp_fmod ecall return end
+	imp_fpow ecall
+end
+
+# compare op for a token: f64 ops start at 0x61 & i32 ones at 0x46, eq ne lt gt le ge
+func cmpidx t:i32 -> i32
+	t T_EQ i32.eq if 0 return end
+	t T_NE i32.eq if 1 return end
+	t T_LT i32.eq if 2 return end
+	t T_GT i32.eq if 3 return end
+	t T_LE i32.eq if 4 return end
+	t T_GE i32.eq if 5 return end
+	-1
+end
+
+func cbinary n:?node -> i32
+	local op:i32 local c:i32
+	get n op =op
+	op T_AND i32.eq op T_OR i32.eq i32.or if
+		get n a K_BOOL cx
+		W_IF e1
+		W_I32 e1
+		inc bdepth
+		op T_AND i32.eq if
+			get n b K_BOOL cx
+			W_ELSE e1
+			0 econst
+		else
+			1 econst
+			W_ELSE e1
+			get n b K_BOOL cx
+		end
+		eend
+		K_BOOL return
+	end
+	op T_ADD i32.eq op T_SUB i32.eq i32.or op T_MUL i32.eq i32.or op T_DIV i32.eq i32.or
+	op T_MOD i32.eq i32.or op T_POW i32.eq i32.or if
+		get n a K_NUM cx
+		get n b K_NUM cx
+		op earith
+		K_NUM return
+	end
+	op T_MATCH i32.eq op T_NOMATCH i32.eq i32.or if
+		get n a K_VAL cx
+		get n b crx
+		imp_rmatch ecall
+		op T_NOMATCH i32.eq if W_I32_EQZ e1 end
+		K_BOOL return
+	end
+	op cmpidx =c
+	c 0 i32.ge_s if
+		get n a isnumexpr get n b isnumexpr i32.and if
+			get n a K_NUM cx
+			get n b K_NUM cx
+			c 0x61 i32.add e1
+			K_BOOL return
+		end
+		get n a K_VAL cx
+		get n b K_VAL cx
+		imp_cmp ecall
+		0 econst
+		# i32 eq ne lt_s gt_s le_s ge_s
+		c 2 i32.ge_s if -> i32 c 2 i32.mul 0x44 i32.add else c 0x46 i32.add end e1
+		K_BOOL return
+	end
+	n unsupported
+	unreachable
+end
+
+# Lvalues: a name, a field or an array element. A field's number is computed once into scratch f64 t,
+# an element's key into scratch ?val t
+func lprep n:?node -> i32
+	local t:i32
+	get n kind N_INDEX i32.eq if
+		get n b ckey
+		newv =t
+		W_LOCAL_SET t elocal
+		t return
+	end
+	get n kind N_FIELD i32.eq i32.eqz if -1 return end
+	get n a K_NUM cx
+	newf =t
+	W_LOCAL_SET t elocal
+	t
+end
+func lcheck n:?node
+	local v:?node
+	get n kind N_FIELD i32.eq if return end
+	n =v
+	get n kind N_INDEX i32.eq if get n a =v end
+	get v str paramof 0 i32.lt_s if
+		get v str findfunc 0 i32.ge_s if n cerr "a function's name used as a variable" end
+	end
+end
+# pushes the value. t is from lprep, -1 to compute a field's number or a key here
+func lget n:?node t:i32
+	local k:i32
+	n lcheck
+	get n kind N_FIELD i32.eq if
+		t 0 i32.lt_s if get n a K_NUM cx else W_LOCAL_GET t elocal end
+		imp_field ecall
+		return
+	end
+	get n kind N_INDEX i32.eq if
+		get n a carr
+		t 0 i32.lt_s if get n b ckey else W_LOCAL_GET t elocal end
+		imp_aget ecall
+		return
+	end
+	get n str paramof =k
+	k 0 i32.ge_s if
+		W_LOCAL_GET k elocal
+		return
+	end
+	spectab get n str findword =k
+	k 0 i32.ge_s if
+		k econst
+		imp_specget ecall
+		return
+	end
+	W_GLOBAL_GET get n str globalof elocal
+end
+# what goes on the stack before the value to store
+func lsetpre n:?node t:i32
+	local k:i32
+	n lcheck
+	get n kind N_FIELD i32.eq if
+		W_LOCAL_GET t elocal
+		return
+	end
+	get n kind N_INDEX i32.eq if
+		get n a carr
+		W_LOCAL_GET t elocal
+		return
+	end
+	get n str paramof 0 i32.ge_s if return end
+	spectab get n str findword =k
+	k 0 i32.ge_s if k econst end
+end
+# stores the value
+func lset n:?node
+	local k:i32
+	get n kind N_FIELD i32.eq if
+		imp_setfield ecall
+		return
+	end
+	get n kind N_INDEX i32.eq if
+		imp_aset ecall
+		return
+	end
+	get n str paramof =k
+	k 0 i32.ge_s if
+		W_LOCAL_SET k elocal
+		return
+	end
+	spectab get n str findword 0 i32.ge_s if
+		imp_specset ecall
+		return
+	end
+	W_GLOBAL_SET get n str globalof elocal
+end
+func lfree n:?node t:i32
+	t 0 i32.lt_s if return end
+	get n kind N_INDEX i32.eq if freev return end
+	freef
+end
+
+# pushes array v, a var node
+func carr v:?node
+	local k:i32
+	v isarray i32.eqz if v strlit bytes "can't use scalar as array:" nameerr end
+	get v str paramof =k
+	k 0 i32.ge_s if
+		W_LOCAL_GET k elocal
+		return
+	end
+	get v str sparrof =k
+	k 0 i32.ge_s if
+		k econst
+		imp_sparr ecall
+		return
+	end
+	W_GLOBAL_GET get v str globalof elocal
+end
+# pushes the key of subscripts a: one val, or several joined by SUBSEP
+func ckey a:?node
+	a K_VAL cx
+	loop $l
+		get a next =a
+		a ref.is_null i32.eqz if
+			S_SUBSEP econst
+			imp_specget ecall
+			imp_concat ecall
+			a K_VAL cx
+			imp_concat ecall
+			br $l
+		end
+	end
+end
+# pushes the regex of n: a literal's is compiled now, so a bad one is found before running
+func crx n:?node
+	local k:i32
+	get n kind N_REGEX i32.eq if
+		get n str addkonst =k
+		k rxk drop
+		k econst
+		imp_rxk ecall
+		return
+	end
+	n K_VAL cx
+	imp_rxv ecall
+end
+
+func cassign n:?node want:i32 -> i32
+	local t:i32 local v:i32 local op:i32 local f:i32
+	get n op =op
+	newv =v
+	# the right side runs first, then the field number, then the old value is read.
+	# onetrue awk does the same, so b += b++ sees the new b & $i = i++ uses the new i
+	op T_ASSIGN i32.eq if
+		get n b K_VAL cx
+		W_LOCAL_SET v elocal
+	else
+		get n b K_NUM cx
+		newf =f
+		W_LOCAL_SET f elocal
+	end
+	get n a lprep =t
+	get n a t lsetpre
+	op T_ASSIGN i32.eq if
+		W_LOCAL_GET v elocal
+	else
+		get n a t lget
+		imp_tonum ecall
+		W_LOCAL_GET f elocal
+		op earith
+		imp_mknum ecall
+	end
+	want K_NONE i32.eq i32.eqz if
+		W_LOCAL_TEE v elocal
+	end
+	get n a lset
+	want K_NONE i32.eq i32.eqz if
+		W_LOCAL_GET v elocal
+	end
+	get n a t lfree
+	op T_ASSIGN i32.ne if freef end
+	freev
+	want K_NONE i32.eq if K_NONE return end
+	K_VAL
+end
+
+# ++ & --, before or after
+func cincr n:?node want:i32 -> i32
+	local t:i32 local f:i32 local post:i32
+	get n kind N_POST i32.eq =post
+	get n a lprep =t
+	get n a t lsetpre
+	get n a t lget
+	imp_tonum ecall
+	newf =f
+	post if W_LOCAL_TEE f elocal end
+	1.0 efconst
+	get n op T_INCR i32.eq if -> i32 W_F64_ADD else W_F64_SUB end e1
+	post i32.eqz if W_LOCAL_TEE f elocal end
+	imp_mknum ecall
+	get n a lset
+	want K_NONE i32.eq if
+		freef
+		get n a t lfree
+		K_NONE return
+	end
+	W_LOCAL_GET f elocal
+	freef
+	get n a t lfree
+	K_NUM
+end
+
+# Statements
+
+# loop targets: levels of the blocks break & continue go to, 0 outside loops
+global brkl mut i32
+global contl mut i32
+# N_BEGIN, N_MAIN, N_END or N_FUNC: what's being compiled
+global curfn mut i32
+
+func cstmts n:?node
+	loop $l
+		n ref.is_null i32.eqz if
+			n cstmt
+			get n next =n
+			br $l
+		end
+	end
+end
+
+# body of a loop, with break going to level b & continue to c
+func cbody n:?node b:i32 c:i32
+	local ob:i32 local oc:i32
+	brkl =ob
+	contl =oc
+	b =brkl
+	c =contl
+	n cstmt
+	ob =brkl
+	oc =contl
+end
+
+# a for's init or step: an expression, or print or delete
+func cforpart n:?node
+	local k:i32
+	n ref.is_null if return end
+	get n kind =k
+	k N_PRINT i32.eq k N_PRINTF i32.eq i32.or k N_DELETE i32.eq i32.or if n cstmt return end
+	n K_NONE cx
+end
+
+func cstmt n:?node
+	local k:i32 local b:i32 local c:i32 local top:i32 local t:i32
+	n ref.is_null if return end
+	get n kind =k
+	k N_BLOCK i32.eq if get n a cstmts return end
+	k N_EXPR i32.eq if get n a K_NONE cx return end
+	k N_PRINT i32.eq if n cprint return end
+	k N_PRINTF i32.eq if
+		n credir =t
+		get n a carray
+		n t predir
+		imp_bprintf ecall
+		n t pdone
+		return
+	end
+	k N_IF i32.eq if
+		get n a K_BOOL cx
+		W_IF eopen drop
+		get n b cstmt
+		get n c ref.is_null i32.eqz if
+			W_ELSE e1
+			get n c cstmt
+		end
+		eend
+		return
+	end
+	k N_WHILE i32.eq if
+		W_BLOCK eopen =b
+		W_LOOP eopen =c
+		get n a K_BOOL cx
+		W_I32_EQZ e1
+		W_BR_IF b ebr
+		get n b b c cbody
+		W_BR c ebr
+		eend
+		eend
+		return
+	end
+	k N_DO i32.eq if
+		W_BLOCK eopen =b
+		W_LOOP eopen =top
+		W_BLOCK eopen =c
+		get n a b c cbody
+		eend
+		get n b K_BOOL cx
+		W_BR_IF top ebr
+		eend
+		eend
+		return
+	end
+	k N_FOR i32.eq if
+		get n a cforpart
+		W_BLOCK eopen =b
+		W_LOOP eopen =top
+		get n b ref.is_null i32.eqz if
+			get n b K_BOOL cx
+			W_I32_EQZ e1
+			W_BR_IF b ebr
+		end
+		W_BLOCK eopen =c
+		get n d b c cbody
+		eend
+		get n c cforpart
+		W_BR top ebr
+		eend
+		eend
+		return
+	end
+	k N_BREAK i32.eq if
+		brkl i32.eqz if n cerr "break outside a loop" end
+		W_BR brkl ebr
+		return
+	end
+	k N_CONTINUE i32.eq if
+		contl i32.eqz if n cerr "continue outside a loop" end
+		W_BR contl ebr
+		return
+	end
+	k N_NEXT i32.eq if
+		infunc if
+			imp_rtnext ecall
+			enull
+			W_RETURN e1
+			return
+		end
+		curfn N_MAIN i32.ne if n cerr "next in BEGIN or END" end
+		W_RETURN e1
+		return
+	end
+	k N_RETURN i32.eq if
+		infunc i32.eqz if n cerr "return outside a function" end
+		get n a ref.is_null if enull else get n a K_VAL cx end
+		W_RETURN e1
+		return
+	end
+	k N_DELETE i32.eq if
+		get n a carr
+		get n b ref.is_null if
+			imp_aclr ecall
+			return
+		end
+		get n b ckey
+		imp_adel ecall
+		return
+	end
+	k N_FORIN i32.eq if n cforin return end
+	k N_EXIT i32.eq if
+		get n a ref.is_null if
+			0 econst
+			W_REF_NULL e1
+			typeidx val esleb
+		else
+			1 econst
+			get n a K_VAL cx
+		end
+		imp_rtexit ecall
+		infunc if enull end
+		W_RETURN e1
+		return
+	end
+	n unsupported
+end
+
+# for (k in a): goes over a's keys as they were when it started
+func cforin n:?node
+	local ka:i32 local ki:i32 local b:i32 local c:i32 local top:i32
+	get n b carr
+	imp_akeys ecall
+	newk =ka
+	W_LOCAL_SET ka elocal
+	newi =ki
+	0 econst
+	W_LOCAL_SET ki elocal
+	W_BLOCK eopen =b
+	W_LOOP eopen =top
+	W_LOCAL_GET ki elocal
+	W_LOCAL_GET ka elocal
+	W_GC e1 W_ARRAY_LEN e1
+	W_I32_GE_S e1
+	W_BR_IF b ebr
+	get n a -1 lsetpre
+	W_LOCAL_GET ka elocal
+	W_LOCAL_GET ki elocal
+	W_GC e1 W_ARRAY_GET e1 typeidx vals euleb
+	get n a lset
+	W_LOCAL_GET ki elocal
+	1 econst
+	W_I32_ADD e1
+	W_LOCAL_SET ki elocal
+	W_BLOCK eopen =c
+	get n c b c cbody
+	eend
+	W_BR top ebr
+	eend
+	eend
+	freei
+	freek
+end
+
+# whether list n has a function call or getline in it, which could print or change what's printed
+func hascall n:?node -> i32
+	local k:i32
+	loop $l
+		n ref.is_null i32.eqz if
+			get n kind =k
+			k N_CALL i32.eq k N_GETLINE i32.eq i32.or if 1 return end
+			get n a hascall get n b hascall i32.or get n c hascall i32.or get n d hascall i32.or if 1 return end
+			get n next =n
+			br $l
+		end
+	end
+	0
+end
+
+# print & printf > >> |: the destination is made first, into scratch ?val t,
+# & output goes to it from predir to pdone. -1 when there's no redirect
+func credir n:?node -> i32
+	local t:i32
+	get n op i32.eqz if -1 return end
+	get n b K_VAL cx
+	newv =t
+	W_LOCAL_SET t elocal
+	t
+end
+func predir n:?node t:i32
+	t 0 i32.lt_s if return end
+	W_LOCAL_GET t elocal
+	get n op econst
+	imp_oredir ecall
+end
+func pdone n:?node t:i32
+	t 0 i32.lt_s if return end
+	imp_odone ecall
+	freev
+end
+
+func cprint n:?node
+	local a:?node local t:i32
+	n credir =t
+	get n a =a
+	# all args run before any is printed
+	a hascall if
+		a carray
+		n t predir
+		imp_printvals ecall
+		n t pdone
+		return
+	end
+	n t predir
+	a ref.is_null if
+		0.0 efconst
+		imp_field ecall
+		imp_printval ecall
+	end
+	loop $l
+		a ref.is_null i32.eqz if
+			a K_VAL cx
+			imp_printval ecall
+			get a next =a
+			a ref.is_null i32.eqz if imp_printofs ecall end
+			br $l
+		end
+	end
+	imp_printors ecall
+	n t pdone
+end
+
+# pattern { action }, no action prints $0
+func caction n:?node
+	n ref.is_null if
+		0.0 efconst
+		imp_field ecall
+		imp_printval ecall
+		imp_printors ecall
+		return
+	end
+	n cstmt
+end
+
+func cmain n:?node
+	get n a ref.is_null if
+		get n b caction
+		return
+	end
+	get n a K_BOOL cx
+	W_IF eopen drop
+	get n b caction
+	eend
+end
+
+# start, end { action }. A global says whether a record is in the range:
+# start sets it, then end, which can be the same record, clears it
+func crange n:?node
+	local g:i32
+	ref.null bytes addglobal =g
+	W_GLOBAL_GET g elocal
+	W_I32_EQZ e1
+	W_IF eopen drop
+	get n a K_BOOL cx
+	W_GLOBAL_SET g elocal
+	eend
+	W_GLOBAL_GET g elocal
+	W_IF eopen drop
+	get n b K_BOOL cx
+	W_IF eopen drop
+	0 econst
+	W_GLOBAL_SET g elocal
+	eend
+	get n c caction
+	eend
+end
+
+# a function holding each item of kind k, in order
+func cfunc k:i32
+	local at:i32 local n:?node local nk:i32
+	k =curfn
+	0 =lbase
+	0 =bdepth
+	0 =brkl
+	0 =contl
+	ereserve =at
+	elocals
+	prog struct.get node a =n
+	loop $l
+		n ref.is_null i32.eqz if
+			get n kind =nk
+			k N_MAIN i32.eq if
+				nk N_MAIN i32.eq if n cmain end
+				nk N_RANGE i32.eq if n crange end
+			else
+				nk k i32.eq if get n a cstmt end
+			end
+			get n next =n
+			br $l
+		end
+	end
+	W_END e1
+	at epatch
+end
+
+# awk function f: params are its first locals, it gives a ?val, null when it ends without return.
+# Array params with no array passed, & local arrays, start as new arrays
+func cuser f:?node
+	local at:i32 local p:?node local i:i32
+	N_FUNC =curfn
+	f =curf
+	get f a listlen =lbase
+	0 =bdepth
+	0 =brkl
+	0 =contl
+	ereserve =at
+	elocals
+	get f a =p
+	loop $l
+		p ref.is_null i32.eqz if
+			get p op V_ARRAY i32.eq if
+				W_LOCAL_GET i elocal
+				W_REF_IS_NULL e1
+				W_IF e1 W_EMPTY e1
+				W_GC e1 W_STRUCT_NEW_DEFAULT e1 typeidx arr euleb
+				W_LOCAL_SET i elocal
+				W_END e1
+			end
+			inc i
+			get p next =p
+			br $l
+		end
+	end
+	get f b cstmt
+	enull
+	W_END e1
+	at epatch
+	0 =curfn
+end
+
+# checks function f's name & params
+func checkfunc f:?node
+	local p:?node local q:?node
+	get f str findfunc funcat f ref.eq i32.eqz if f cerr "function defined twice" end
+	spectab get f str findword 0 i32.ge_s if f cerr "a special variable's name used as a function" end
+	get f a =p
+	loop $l
+		p ref.is_null i32.eqz if
+			get p str get f str sameb if p cerr "a function's name used as its parameter" end
+			spectab get p str findword 0 i32.ge_s if p cerr "a special variable used as a parameter" end
+			get p next =q
+			loop $m
+				q ref.is_null i32.eqz if
+					get p str get q str sameb if q cerr "a parameter named twice" end
+					get q next =q
+					br $m
+				end
+			end
+			get p next =p
+			br $l
+		end
+	end
+end
+
+# setvar k v: global.set k when it's awk's
+func csetvar
+	local at:i32 local i:i32
+	ereserve =at
+	0 euleb
+	loop $l
+		i ng i32.lt_s if
+			gnames i array.get blist ref.is_null i32.eqz gkind i array.get ints V_ARRAY i32.ne i32.and if
+				W_LOCAL_GET 0 elocal
+				i econst
+				W_I32_EQ e1
+				W_IF e1
+				W_EMPTY e1
+				W_LOCAL_GET 1 elocal
+				W_GLOBAL_SET i elocal
+				W_END e1
+			end
+			inc i
+			br $l
+		end
+	end
+	W_END e1
+	at epatch
+end
+
+func esection id:i32 -> i32
+	id e1
+	ereserve
+end
+
+# Gives the module's length, its bytes at 0 in memory
+func compile -> i32
+	local n:?node local k:i32 local at:i32 local code:?bytes local codelen:i32 local i:i32
+	local nf:i32 local nty:i32 local hb:i32
+	16 array.new_default blist =gnames
+	16 array.new_default ints =gkind
+	0 =ng
+	16 array.new_default vals =kv
+	0 =nk
+	0 =hasmain
+	0 =hasend
+	prog struct.get node a =n
+	loop $l
+		n ref.is_null i32.eqz if
+			get n kind =k
+			k N_FUNC i32.eq if
+				n checkfunc
+				inc nf
+			end
+			k N_MAIN i32.eq k N_RANGE i32.eq i32.or if 1 =hasmain end
+			k N_END i32.eq if 1 =hasend end
+			get n next =n
+			br $l
+		end
+	end
+	prog struct.get node a names
+	loop $u
+		0 =unichg
+		prog struct.get node a unify
+		unichg br_if $u
+	end
+	# function bodies first, as they find the globals
+	1024 array.new_default bytes =eb
+	0 =elen
+	N_BEGIN cfunc
+	N_MAIN cfunc
+	N_END cfunc
+	loop $l
+		i nf i32.lt_s if
+			i funcat cuser
+			inc i
+			br $l
+		end
+	end
+	csetvar
+	eb =code
+	elen =codelen
+	1024 array.new_default bytes =eb
+	0 =elen
+	0 e1 'a' e1 's' e1 'm' e1
+	1 e1 0 e1 0 e1 0 e1
+	# our rec group, then a func type for each awk function: n ?vals in, a ?val out.
+	# The rec group's type count is the uleb after its 0x4e
+	1 esection =at
+	nf 1 i32.add euleb
+	elen 1 i32.add =hb
+	0 datalen imp_types array.new_data bytes imp_types datalen imp_types ebytes
+	0 =i
+	loop $l
+		eb hb i i32.add array.get_u bytes =k
+		nty k 127 i32.and i 7 i32.mul i32.shl i32.or =nty
+		inc i
+		k 128 i32.and br_if $l
+	end
+	0 =i
+	loop $l
+		i nf i32.lt_s if
+			0x60 e1
+			i funcat struct.get node a listlen =k
+			k euleb
+			loop $m
+				k if
+					evalty
+					dec k
+					br $m
+				end
+			end
+			1 euleb
+			evalty
+			inc i
+			br $l
+		end
+	end
+	at epatch
+	2 esection =at
+	0 datalen imp_imports array.new_data bytes imp_imports datalen imp_imports ebytes
+	at epatch
+	3 esection =at
+	nf 4 i32.add euleb
+	typeidx fv euleb
+	typeidx fv euleb
+	typeidx fv euleb
+	0 =i
+	loop $l
+		i nf i32.lt_s if
+			nty i i32.add euleb
+			inc i
+			br $l
+		end
+	end
+	typeidx fset euleb
+	at epatch
+	ng if
+		6 esection =at
+		ng euleb
+		0 =i
+		loop $l
+			i ng i32.lt_s if
+				gnames i array.get blist ref.is_null if
+					W_I32 e1 1 e1
+					0 econst
+				else
+					evalty 1 e1
+					gkind i array.get ints V_ARRAY i32.eq if
+						W_GC e1 W_STRUCT_NEW_DEFAULT e1 typeidx arr euleb
+					else
+						W_REF_NULL e1
+						typeidx val esleb
+					end
+				end
+				W_END e1
+				inc i
+				br $l
+			end
+		end
+		at epatch
+	end
+	7 esection =at
+	4 euleb
+	strlit bytes "begin" estr 0 e1 imp_count euleb
+	strlit bytes "main" estr 0 e1 imp_count 1 i32.add euleb
+	strlit bytes "end" estr 0 e1 imp_count 2 i32.add euleb
+	strlit bytes "setvar" estr 0 e1 imp_count 3 i32.add nf i32.add euleb
+	at epatch
+	10 esection =at
+	nf 4 i32.add euleb
+	code codelen ebytes
+	at epatch
+	eb elen memput
+	elen
+end

@@ -1,0 +1,54 @@
+# String builtins that don't need regexes
+
+func blength v:?val -> f64 v tostr array.len f64.convert_i32_s end
+
+# substr(s, m, n): n chars from char m, counting from 1. m & n are truncated,
+# then m below 1 is taken as 1, as onetrue awk & gawk do. n is inf when it's left out
+func bsubstr v:?val m:f64 n:f64 -> ?val
+	local s:&bytes local a:f64 local b:f64 local len:f64
+	v tostr =s
+	s array.len f64.convert_i32_s =len
+	m f64.trunc =a
+	# these are false for nan too
+	a 1.0 f64.ge i32.eqz if 1.0 =a end
+	a len f64.gt if len 1.0 f64.add =a end
+	n f64.trunc =b
+	b 0.0 f64.ge i32.eqz if 0.0 =b end
+	b len 1.0 f64.add a f64.sub f64.min =b
+	s a i32.trunc_f64_s 1 i32.sub b i32.trunc_f64_s slice struct.new str
+end
+
+# where t first is in s, counting from 1, 0 if it isn't
+func bindex a:?val b:?val -> f64
+	local s:&bytes local t:&bytes local i:i32 local n:i32
+	a tostr =s
+	b tostr =t
+	s array.len t array.len i32.sub =n
+	loop $l
+		i n i32.le_s if
+			s i t t array.len sameat if i 1 i32.add f64.convert_i32_s return end
+			inc i
+			br $l
+		end
+	end
+	0.0
+end
+
+# s with the letters from..from+25 moved by d
+func recase v:?val from:i32 d:i32 -> ?val
+	local s:&bytes local r:&bytes local i:i32 local c:i32
+	v tostr =s
+	s array.len array.new_default bytes =r
+	loop $l
+		i s array.len i32.lt_s if
+			s i array.get_u bytes =c
+			c from i32.sub 26 i32.lt_u if c d i32.add =c end
+			r i c array.set bytes
+			inc i
+			br $l
+		end
+	end
+	r struct.new str
+end
+func btolower v:?val -> ?val v 'A' 32 recase end
+func btoupper v:?val -> ?val v 'a' -32 recase end

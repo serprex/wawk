@@ -1,0 +1,79 @@
+# wawk.wasm. The host puts the program's source in memory & calls parse, then dump to see the tree,
+# or compile to get a module of the program. It instantiates that with our exports as "rt",
+# passes its functions to link, gives -v assignments to assign & operands to addarg, then calls run
+
+include "base.wa"
+include "io.wa"
+include "num.wa"
+include "lex.wa"
+include "parse.wa"
+include "dump.wa"
+include "val.wa"
+include "run.wa"
+include "fmt.wa"
+include "str.wa"
+include "arr.wa"
+include "re.wa"
+include "file.wa"
+
+# what generated code imports, see comp.wa
+header imp {
+	konst mknum tonum tobool concat cmp field setfield specget specset
+	printval printvals printofs printors rtexit rtnext unw fdiv fmod fpow
+	fsin fcos fatan2 fexp flog brand bsrand
+	bsprintf bprintf blength bsubstr bindex btolower btoupper
+	aget aset ain adel aclr akeys alen
+	rxk rxv rmatch bmatch bsub subres bsplit bsplitre
+	bgetline bgetres oredir odone bsystem bclose bfflush sparr
+}
+include "comp.wa"
+
+memory mem 1
+export mem
+export parse
+export dump
+export compile
+export link
+export assign
+export addarg
+export run
+start init
+
+func init
+	ref.null bytes F_OUT 1 mkout =sout
+	ref.null bytes F_OUT 2 mkout =serr
+	sout =cur
+	sout struct.get strm buf =out
+	1 =outfd
+	64 array.new_default bytes =sb
+	256 array.new_default bytes =fb
+	64 array.new_default bytes =tb
+	64 array.new_default bytes =dg
+	BN array.new_default ints =bn
+	strlit bytes "NR NF FNR FS OFS ORS RS FILENAME SUBSEP RSTART RLENGTH CONVFMT OFMT ARGC RT" =spectab
+	runinit
+	1.0 pcgseed
+	strlit bytes "BEGIN END function getline if else while for do break continue next nextfile exit return delete in print printf func" =kwtab
+	strlit bytes "length substr index split sub gsub match sprintf sin cos atan2 exp log sqrt int rand srand tolower toupper system close fflush" =bitab
+	strlit bytes "end-of-file newline { } ( ) [ ] ; , + - * / % ^ ! > < | ? : ~ $ = += -= *= /= %= ^= == != <= >= !~ && || ++ -- >> |getline number string regex name funcname builtin BEGIN END function getline if else while for do break continue next nextfile exit return delete in print printf" =toknames
+	strlit bytes "program:A begin:a end:a main:ab range:abc function:SAb block:A expr:a print:oAb printf:oAb if:abc while:ab do:ab for:abcd forin:abc break: continue: next: nextfile: exit:a return:a delete:aB getline:oab num:S str:s regex:s var:S index:aB field:a assign:oab cond:abc binary:oab concat:ab in:Ab unary:oa pre:oa post:oa call:SA builtin:fA group:A" =nodetab
+end
+
+# len bytes of source at 0 in memory. Returns 1, or throws through the host's fail
+func parse len:i32 -> i32
+	local i:i32
+	len array.new_default bytes =src
+	len =srclen
+	loop $l
+		i len i32.lt_s if
+			src i i i32.load8_u array.set bytes
+			inc i
+			br $l
+		end
+	end
+	0 =pos
+	1 =line
+	0 =nogt
+	program =prog
+	1
+end

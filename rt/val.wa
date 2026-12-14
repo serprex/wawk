@@ -1,0 +1,166 @@
+# Values & what generated code does with them
+
+import func hostfmod "host" "fmod" a:f64 b:f64 -> f64
+import func hostpow "host" "pow" a:f64 b:f64 -> f64
+import func hostsin "host" "sin" a:f64 -> f64
+import func hostcos "host" "cos" a:f64 -> f64
+import func hostatan2 "host" "atan2" a:f64 b:f64 -> f64
+import func hostexp "host" "exp" a:f64 -> f64
+import func hostlog "host" "log" a:f64 -> f64
+# seconds since 1970
+import func hosttime "host" "time" -> f64
+
+global empty &bytes = 0 array.new_default bytes end
+
+func mknum x:f64 -> ?val x struct.new num end
+
+# Text from outside (fields, -v, operands): a strnum when it looks like a number
+func mkinput s:&bytes -> ?val
+	s looknum if s numv struct.new strnum return end
+	s struct.new str
+end
+
+func tonum v:?val -> f64
+	v ref.is_null if 0.0 return end
+	v ref.test &num if v ref.cast &num struct.get num n return end
+	v ref.test &strnum if v ref.cast &strnum struct.get strnum n return end
+	v ref.cast &str struct.get str s numprefix drop
+	numv
+end
+
+# numbers by CONVFMT, see numfmt
+func tostr v:?val -> &bytes
+	v ref.is_null if empty return end
+	v ref.test &str if v ref.cast &str struct.get str s return end
+	v ref.cast &num struct.get num n numtostr
+end
+
+func tobool v:?val -> i32
+	v ref.is_null if 0 return end
+	v ref.test &num if v ref.cast &num struct.get num n 0.0 f64.ne return end
+	v ref.test &strnum if v ref.cast &strnum struct.get strnum n 0.0 f64.ne return end
+	v ref.cast &str struct.get str s array.len 0 i32.ne
+end
+
+# compares as numbers when both are: numbers, strnums or uninitialized
+func isnumv v:?val -> i32
+	v ref.is_null if 1 return end
+	v ref.test &num v ref.test &strnum i32.or
+end
+
+# -1, 0 or 1 as a is less than, equal to or more than b
+func cmp a:?val b:?val -> i32
+	local x:f64 local y:f64
+	a isnumv b isnumv i32.and if
+		a tonum =x
+		b tonum =y
+		x y f64.lt if -1 return end
+		x y f64.gt if 1 return end
+		0 return
+	end
+	a tostr b tostr bytescmp
+end
+
+func bytescmp a:&bytes b:&bytes -> i32
+	local i:i32 local n:i32 local c:i32 local d:i32
+	a array.len =n
+	b array.len n i32.lt_s if b array.len =n end
+	loop $l
+		i n i32.lt_s if
+			a i array.get_u bytes =c
+			b i array.get_u bytes =d
+			c d i32.lt_u if -1 return end
+			c d i32.gt_u if 1 return end
+			inc i
+			br $l
+		end
+	end
+	a array.len b array.len i32.lt_s if -1 return end
+	a array.len b array.len i32.gt_s
+end
+
+func concat a:?val b:?val -> ?val
+	local x:&bytes local y:&bytes local r:&bytes
+	a tostr =x
+	b tostr =y
+	x array.len y array.len i32.add array.new_default bytes =r
+	r 0 x 0 x array.len array.copy bytes bytes
+	r x array.len y 0 y array.len array.copy bytes bytes
+	r struct.new str
+end
+
+# string constants of the program, comp fills these in
+global kv mut ?vals
+global nk mut i32
+func konst k:i32 -> ?val kv k array.get vals end
+func addkonst s:?bytes -> i32
+	local nb:?vals
+	nk kv array.len i32.ge_s if
+		nk 2 i32.mul array.new_default vals =nb
+		nb 0 kv 0 nk array.copy vals vals
+		nb =kv
+	end
+	kv nk s ref.as_non_null struct.new str array.set vals
+	inc nk
+	nk 1 i32.sub
+end
+
+func fdiv a:f64 b:f64 -> f64
+	b 0.0 f64.eq if rterr "division by zero" end
+	a b f64.div
+end
+func fmod a:f64 b:f64 -> f64
+	b 0.0 f64.eq if rterr "division by zero in %" end
+	a b hostfmod
+end
+func fpow a:f64 b:f64 -> f64 a b hostpow end
+
+# math builtins
+func fsin a:f64 -> f64 a hostsin end
+func fcos a:f64 -> f64 a hostcos end
+func fexp a:f64 -> f64 a hostexp end
+func flog a:f64 -> f64 a hostlog end
+func fatan2 a:f64 b:f64 -> f64 a b hostatan2 end
+
+# rand is PCG32 (XSH RR), see pcg-random.org: a 64-bit state moved on by a multiply & add,
+# with output bits picked from it by shifts & a rotate.
+# The multiplier & increment are over 2^53, which the assembler can't hold exactly, so they're built from halves
+macro hilo hi lo { i64.const @hi i64.const 32 i64.shl i64.const @lo i64.or }
+global pcg mut i64
+func pcgstep
+	pcg hilo 0x5851f42d 0x4c957f2d i64.mul hilo 0x14057b7e 0xf767814f i64.add =pcg
+end
+# next 32 random bits
+func pcgnext -> i32
+	local old:i64
+	pcg =old
+	pcgstep
+	old old i64.const 18 i64.shr_u i64.xor i64.const 27 i64.shr_u i32.wrap_i64
+	old i64.const 59 i64.shr_u i32.wrap_i64
+	i32.rotr
+end
+# starts again from x's bits, so the same seed gives the same numbers
+func pcgseed x:f64
+	i64.const 0 =pcg
+	pcgstep
+	pcg x i64.reinterpret_f64 i64.add =pcg
+	pcgstep
+end
+# 53 random bits, in [0, 1)
+func brand -> f64
+	pcgnext 5 i32.shr_u i64.extend_i32_u i64.const 26 i64.shl
+	pcgnext 6 i32.shr_u i64.extend_i32_u i64.or
+	f64.convert_i64_u 9007199254740992.0 f64.div
+end
+
+# srand(x) or srand() when has is 0, which seeds from the time. Gives the seed before
+# starts at 1, as in onetrue awk & gawk
+global seed mut f64 = 1.0 end
+func bsrand x:f64 has:i32 -> f64
+	local old:f64
+	seed =old
+	has i32.eqz if hosttime =x end
+	x =seed
+	x pcgseed
+	old
+end

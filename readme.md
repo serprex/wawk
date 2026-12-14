@@ -1,0 +1,105 @@
+wawk is awk in [WebAssembly](https://webassembly.org), sibling to [luwa](https://github.com/serprex/luwa).
+Its runtime is written in a macro assembly language & assembled by [`rt/make.awk`](rt/make.awk), an assembler written in awk.
+No C, no compiler toolchain: awk to build, a wasm engine to run.
+
+Objects are [WasmGC](https://github.com/WebAssembly/gc) structs & arrays. Linear memory only carries bytes between wasm & the host.
+
+It parses an awk program, compiles the tree to a wasm module, & runs that. Only part of awk works so far,
+see [plans/](plans/README.md):
+
+```
+ninja                       # LC_ALL=C awk -f rt/make.awk rt/main.wa wawk.wasm
+./main.js 'NR > 1 { s += $2 } END { print s }' file
+./main.js --ast 'NR > 1 { print $1 }'
+./scripts/test.js           # test/parse & test/run, --bless to write what they expect
+./scripts/setup-bench.js    # fetch outside tests & benches into bench/private
+./scripts/suite.js          # run onetrue-awk, gawk & GoAWK tests from bench/private
+./scripts/bench.js          # time bench/*.awk & bench/private's benches in wawk & gawk
+```
+
+[`wawk.js`](wawk.js) loads `wawk.wasm` in node, gives it the host functions & instantiates the program's module.
+[`main.js`](main.js) is the command line.
+
+## Layout
+
+- `rt/make.awk` the assembler, knows nothing of awk
+- `rt/main.wa` the module: includes the rest, exports, `init`
+- `rt/base.wa` types, token & node constants, macros
+- `rt/io.wa` output buffer & syntax errors
+- `rt/lex.wa` lexer
+- `rt/parse.wa` recursive descent parser
+- `rt/dump.wa` prints the tree
+- `rt/num.wa` numbers & escapes in text, shared by the lexer & the runtime
+- `rt/val.wa` awk values & operations on them
+- `rt/run.wa` records, fields, special variables, print, the input loop
+- `rt/fmt.wa` printf & sprintf, & numbers to text by CONVFMT & OFMT, with exact decimal digits
+- `rt/str.wa` string builtins that don't need regexes
+- `rt/arr.wa` awk arrays, a hash table
+- `rt/re.wa` regexes: parser, compiler & matcher, & the builtins that use them
+- `rt/file.wa` files & commands for getline & print, close, fflush, system, ENVIRON
+- `rt/comp.wa` compiles the tree to a wasm module
+
+## The assembly language
+
+Source is whitespace separated tokens, lines don't matter. `#` starts a comment.
+`"text"` & `'c'` are single tokens, with escapes `\n \t \r \0 \\ \" \' \xHH`.
+
+### Before assembly
+
+- `include "file"` reads a file, relative to the including file. Each file is read once
+- `const NAME token` replaces each later token `NAME` with `token`
+- `enum [start] { A B C }` consts counting up, from 0 when start isn't given
+- `macro NAME p1 p2 { body }` defines a macro. `NAME x y` puts in its body with `@p1` replaced by `x` & `@p2` by `y`,
+  also within a token: `=@p1`, `$@p2.top`. An arg written `{ tokens }` is several tokens, used where a body token is just `@p`.
+  `@@` becomes a number new to each expansion, for labels. Macros are expanded wherever they appear, including in args
+
+### Declarations
+
+```
+type NAME func params -> results
+type NAME struct [open] [sub=SUPER] { [mut] field:type .. }
+type NAME array [open] [sub=SUPER] [mut] elemtype
+func NAME p:type .. -> results  code.. end
+import func NAME "module" "field" params -> results
+import global NAME "module" "field" [mut] type
+import memory NAME "module" "field" min [max]
+global NAME [mut] type [= code.. end]
+memory NAME min [max]
+data NAME [at=offset] "text" or bytes..
+export NAME ["as"]
+start NAME
+header NAME { f1 f2 .. }
+```
+
+`header` makes data for a module built at run time: `NAME_types` holds this module's types & `NAME_imports`
+an import section of f1 f2 .. from module "rt", so it can share our types & call those funcs.
+Each f is exported, & `NAME_f` is a const of its index there, `NAME_count` how many.
+
+Value types are `i32 i64 f32 f64 v128`, `&T` for a ref & `?T` for a nullable ref, `T` being a type's name or
+`any eq i31 struct array func extern none noextern nofunc exn`, & the short forms `anyref eqref` etc.
+Fields can also be `i8 i16`. A sub struct starts with its super's fields, its own follow.
+
+All types go in one rec group, so types can refer to each other in any order, & func types with the same
+signature are the same type. A super type comes before its sub types & is marked `open`.
+
+A global without `=` starts as 0 or null.
+
+### Code
+
+Instructions are written as in the text format, `local.get x`, `struct.get node next`, `br_if $done`, operands after the op.
+Ops with no `$label` use numbers for depth. On top of those:
+
+- `5` `-1` `0x10` `'a'` push an i32, `1.5` `1e22` an f64
+- `x` gets local or global x, or calls function x
+- `=x` sets local or global x, `:=x` tees local x
+- `local x:i32 y:?node` declares locals, anywhere in a function
+- `block $l -> i32`, `loop $l`, `if -> i32 i32`, `block type=NAME`: label & block type are optional
+- `br_table $a,$b,$default`
+- `ref.cast &T` / `ref.cast ?T`, same for `ref.test`, `br_on_cast $l ?eq &T`
+- `select.t type` is typed select
+- loads & stores take `offset=N` `align=N`
+- `typeidx T` & `datalen D` push an i32 of a type's index & a data segment's length
+- `strlit T "text"` makes an array T (of bytes, or wider) from a data segment holding the text
+
+The module gets a name section with function, local, type, global & field names, so engine errors &
+stack traces read in the source's names.

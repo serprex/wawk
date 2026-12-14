@@ -1,0 +1,90 @@
+# Types, constants & macros the rest of rt shares
+
+type bytes array mut i8
+
+# Syntax tree node. What a, b, c, d, op, num & str hold depends on kind, see nodetab in main.wa.
+# Lists (statements, args..) are linked through next
+type node struct {
+	mut kind:i32 mut op:i32 mut line:i32
+	mut a:?node mut b:?node mut c:?node mut d:?node mut next:?node
+	mut num:f64 mut str:?bytes
+}
+
+# Awk values. null is the uninitialized value, "" & 0 at once.
+# strnum is input text that looks like a number: it compares as a number but prints as its text
+type val struct open { }
+type num struct sub=val { n:f64 }
+type str struct open sub=val { s:&bytes }
+type strnum struct sub=str { n:f64 }
+type vals array mut ?val
+# awk arrays, see arr.wa. A sub type of val so they go in the same slots as scalars
+type arr struct sub=val { mut ks:?blist mut vs:?vals mut hs:?ints mut idx:?ints mut n:i32 mut live:i32 }
+# a compiled regex, see re.wa: 3 ints per instruction, & 32 bytes per bracket set
+type rx struct { p:&ints sets:&bytes n:i32 }
+type rxs array mut ?rx
+type blist array mut ?bytes
+type ints array mut i32
+# a file or command opened for getline or print, see file.wa. buf is the output buffer, or the input
+# with bytes pos..len read but not used yet. seen is set once a record has been read from it
+type strm struct { name:?bytes kind:i32 mut fd:i32 mut buf:&bytes mut len:i32 mut pos:i32 mut eof:i32 mut seen:i32 }
+type strms array mut ?strm
+# kinds of strm: < file, > file, >> file, | cmd, cmd |. The host's open takes the same numbers
+enum { F_IN F_OUT F_APP F_POUT F_PIN }
+
+# Generated code's functions: begin, main & end, & setvar k v which sets its global k
+type fv func
+type fset func i32 ?val
+
+# Tokens. toknames in main.wa has their text in this order
+enum {
+	T_EOF T_NEWLINE T_LBRACE T_RBRACE T_LPAREN T_RPAREN T_LBRACK T_RBRACK T_SEMI T_COMMA
+	T_ADD T_SUB T_MUL T_DIV T_MOD T_POW T_NOT T_GT T_LT T_PIPE T_QUEST T_COLON T_MATCH T_DOLLAR
+	T_ASSIGN T_ADD_ASSIGN T_SUB_ASSIGN T_MUL_ASSIGN T_DIV_ASSIGN T_MOD_ASSIGN T_POW_ASSIGN
+	T_EQ T_NE T_LE T_GE T_NOMATCH T_AND T_OR T_INCR T_DECR T_APPEND T_PGETLINE
+	T_NUMBER T_STRING T_ERE T_NAME T_FUNC_NAME T_BUILTIN
+	T_BEGIN T_END T_FUNCTION T_GETLINE T_IF T_ELSE T_WHILE T_FOR T_DO T_BREAK T_CONTINUE
+	T_NEXT T_NEXTFILE T_EXIT T_RETURN T_DELETE T_IN T_PRINT T_PRINTF
+}
+# keywords from T_BEGIN, kwtab has one more after them: func, for function
+const NKW 19
+
+# Builtin functions, in bitab's order
+enum {
+	B_LENGTH B_SUBSTR B_INDEX B_SPLIT B_SUB B_GSUB B_MATCH B_SPRINTF B_SIN B_COS B_ATAN2 B_EXP
+	B_LOG B_SQRT B_INT B_RAND B_SRAND B_TOLOWER B_TOUPPER B_SYSTEM B_CLOSE B_FFLUSH
+}
+
+# Node kinds, in nodetab's order
+enum {
+	N_PROGRAM N_BEGIN N_END N_MAIN N_RANGE N_FUNC N_BLOCK N_EXPR N_PRINT N_PRINTF
+	N_IF N_WHILE N_DO N_FOR N_FORIN N_BREAK N_CONTINUE N_NEXT N_NEXTFILE N_EXIT N_RETURN N_DELETE
+	N_GETLINE N_NUM N_STR N_REGEX N_VAR N_INDEX N_FIELD N_ASSIGN N_COND N_BINARY N_CONCAT N_IN
+	N_UNARY N_PRE N_POST N_CALL N_BUILTIN N_GROUP
+}
+
+# Space separated word tables, made in init
+global kwtab mut ?bytes
+global bitab mut ?bytes
+global toknames mut ?bytes
+global nodetab mut ?bytes
+
+macro inc v { @v 1 i32.add =@v }
+macro dec v { @v 1 i32.sub =@v }
+# node fields
+macro get n f { @n struct.get node @f }
+macro set n f v { @n @v struct.set node @f }
+# add n to the list head..tail
+macro push head tail n { @tail ref.is_null if @n =@head else @tail @n struct.set node next end @n =@tail }
+# is the current token t
+macro is t { tok @t i32.eq }
+# write text
+macro say s { strlit bytes @s puts }
+
+# Special variables, in spectab's order
+enum {
+	S_NR S_NF S_FNR S_FS S_OFS S_ORS S_RS S_FILENAME S_SUBSEP S_RSTART S_RLENGTH S_CONVFMT S_OFMT S_ARGC S_RT
+}
+const NSPEC 15
+global spectab mut ?bytes
+# runtime error with a message
+macro rterr s { strlit bytes @s runerr }

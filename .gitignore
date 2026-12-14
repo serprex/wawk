@@ -1,0 +1,4 @@
+wawk.wasm
+wawk.wasm.d
+.ninja_*
+bench/private/

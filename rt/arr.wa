@@ -1,0 +1,188 @@
+# Awk arrays: string keys to vals. Entries are kept in the order they were added, in ks vs & hs
+# (key, value & hash), with ks[i] null once deleted. idx is the hash table: each slot holds an entry's
+# index + 1, or 0 when empty, & it has twice as many slots as there's room for entries.
+# n is how many entries are used, deleted ones too, live how many aren't deleted
+
+# FNV-1a
+func hashb s:&bytes -> i32
+	local h:i32 local i:i32
+	-2128831035 =h
+	loop $l
+		i s array.len i32.lt_s if
+			h s i array.get_u bytes i32.xor 16777619 i32.mul =h
+			inc i
+			br $l
+		end
+	end
+	h
+end
+
+# entry of key s, its hash being h, or -1. When it's -1 aslot is the empty slot where it would go
+global aslot mut i32
+func afind a:&arr s:&bytes h:i32 -> i32
+	local idx:?ints local m:i32 local i:i32 local e:i32 local k:?bytes
+	a struct.get arr idx =idx
+	idx ref.is_null if -1 return end
+	idx array.len 1 i32.sub =m
+	h m i32.and =i
+	loop $l
+		idx i array.get ints =e
+		e if
+			e 1 i32.sub =e
+			a struct.get arr hs e array.get ints h i32.eq if
+				a struct.get arr ks e array.get blist =k
+				k ref.is_null i32.eqz if
+					k s sameb if e return end
+				end
+			end
+			i 1 i32.add m i32.and =i
+			br $l
+		end
+	end
+	i =aslot
+	-1
+end
+
+# makes room for one more entry, dropping deleted ones when it has to move them
+func aroom a:&arr
+	local cap:i32 local n:i32 local ks:?blist local vs:?vals local hs:?ints local idx:?ints
+	local i:i32 local j:i32 local m:i32 local h:i32 local k:?bytes
+	a struct.get arr ks ref.is_null i32.eqz if
+		a struct.get arr n a struct.get arr ks array.len i32.lt_s if return end
+	end
+	# a power of 2 at least twice live, so slot numbers can wrap with an and
+	8 =cap
+	loop $c
+		cap a struct.get arr live 2 i32.mul i32.lt_s if
+			cap 2 i32.mul =cap
+			br $c
+		end
+	end
+	cap array.new_default blist =ks
+	cap array.new_default vals =vs
+	cap array.new_default ints =hs
+	cap 2 i32.mul array.new_default ints =idx
+	cap 2 i32.mul 1 i32.sub =m
+	a struct.get arr n =n
+	loop $l
+		i n i32.lt_s if
+			a struct.get arr ks i array.get blist =k
+			k ref.is_null i32.eqz if
+				ks j k array.set blist
+				vs j a struct.get arr vs i array.get vals array.set vals
+				a struct.get arr hs i array.get ints =h
+				hs j h array.set ints
+				h m i32.and =h
+				loop $p
+					idx h array.get ints if
+						h 1 i32.add m i32.and =h
+						br $p
+					end
+				end
+				idx h j 1 i32.add array.set ints
+				inc j
+			end
+			inc i
+			br $l
+		end
+	end
+	a ks struct.set arr ks
+	a vs struct.set arr vs
+	a hs struct.set arr hs
+	a idx struct.set arr idx
+	a j struct.set arr n
+end
+
+# a[s] = v, with room made by aroom & aslot set by afind
+func aadd a:&arr s:&bytes h:i32 v:?val
+	local e:i32
+	a struct.get arr n =e
+	a struct.get arr ks e s array.set blist
+	a struct.get arr vs e v array.set vals
+	a struct.get arr hs e h array.set ints
+	a struct.get arr idx aslot e 1 i32.add array.set ints
+	a e 1 i32.add struct.set arr n
+	a a struct.get arr live 1 i32.add struct.set arr live
+end
+
+func aclear a:&arr
+	a ref.null blist struct.set arr ks
+	a ref.null vals struct.set arr vs
+	a ref.null ints struct.set arr hs
+	a ref.null ints struct.set arr idx
+	a 0 struct.set arr n
+	a 0 struct.set arr live
+end
+
+# What generated code calls. Arrays come as vals, keys as vals turned into strings
+
+# a[k], which makes it when it isn't there
+func aget av:?val k:?val -> ?val
+	local a:&arr local s:&bytes local h:i32 local e:i32
+	av ref.cast &arr =a
+	k tostr =s
+	s hashb =h
+	a aroom
+	a s h afind =e
+	e 0 i32.ge_s if a struct.get arr vs e array.get vals return end
+	a s h ref.null val aadd
+	ref.null val
+end
+
+func aset av:?val k:?val v:?val
+	local a:&arr local s:&bytes local h:i32 local e:i32
+	av ref.cast &arr =a
+	k tostr =s
+	s hashb =h
+	a aroom
+	a s h afind =e
+	e 0 i32.ge_s if
+		a struct.get arr vs e v array.set vals
+		return
+	end
+	a s h v aadd
+end
+
+# k in a
+func ain av:?val k:?val -> i32
+	local s:&bytes
+	k tostr =s
+	av ref.cast &arr s s hashb afind 0 i32.ge_s
+end
+
+# delete a[k]
+func adel av:?val k:?val
+	local a:&arr local s:&bytes local e:i32
+	av ref.cast &arr =a
+	k tostr =s
+	a s s hashb afind =e
+	e 0 i32.lt_s if return end
+	a struct.get arr ks e ref.null bytes array.set blist
+	a struct.get arr vs e ref.null val array.set vals
+	a a struct.get arr live 1 i32.sub struct.set arr live
+end
+
+# delete a
+func aclr av:?val av ref.cast &arr aclear end
+
+# the keys, for for (k in a): taken before the loop, so changes to a in it don't change what it visits
+func akeys av:?val -> &vals
+	local a:&arr local r:&vals local i:i32 local j:i32 local k:?bytes
+	av ref.cast &arr =a
+	a struct.get arr live array.new_default vals =r
+	loop $l
+		i a struct.get arr n i32.lt_s if
+			a struct.get arr ks i array.get blist =k
+			k ref.is_null i32.eqz if
+				r j k ref.as_non_null struct.new str array.set vals
+				inc j
+			end
+			inc i
+			br $l
+		end
+	end
+	r
+end
+
+# length(a)
+func alen av:?val -> f64 av ref.cast &arr struct.get arr live f64.convert_i32_s end

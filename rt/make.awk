@@ -1,0 +1,1337 @@
+# Macro assembler for WebAssembly (with GC), written in awk.
+# usage: LC_ALL=C awk -f rt/make.awk in.wa out.wasm
+# Also writes out.wasm.d, a make style depfile of the files read. See readme.md for the source language.
+#
+# Steps: tokenize & expand macros into T[1..NT], pass A reads declarations & skips over code,
+# pass B encodes code once every name is known, then sections are put together & written.
+# Bytes go into buffers: BUF[name, i] with BL[name] bytes. CB is the buffer being written.
+
+BEGIN {
+	if (ARGC != 3) {
+		print "usage: LC_ALL=C awk -f rt/make.awk in.wa out.wasm" > "/dev/stderr"
+		exit 2
+	}
+	if (ENVIRON["LC_ALL"] != "C") {
+		print "make.awk: run with LC_ALL=C, so bytes are written as is" > "/dev/stderr"
+		exit 2
+	}
+	setup()
+	include(ARGV[1], "")
+	expand()
+	passa()
+	passb()
+	assemble()
+	writeout(ARGV[2])
+	exit 0
+}
+
+function die(msg) {
+	printf "%s: %s\n", HERE, msg > "/dev/stderr"
+	exit 1
+}
+
+# Tables
+
+function setup(   i, n, a, al) {
+	NIF = 0; NIG = 0
+	for (i = 1; i < 256; i++)
+		ORD[sprintf("%c", i)] = i
+	NUMVT["i32"] = 127; NUMVT["i64"] = 126; NUMVT["f32"] = 125; NUMVT["f64"] = 124; NUMVT["v128"] = 123
+	PACKED["i8"] = 120; PACKED["i16"] = 119
+	n = split("exn 105 array 106 struct 107 i31 108 eq 109 any 110 extern 111 func 112 none 113 noextern 114 nofunc 115 noexn 116", a, " ")
+	for (i = 1; i < n; i += 2)
+		HEAPB[a[i]] = a[i + 1] + 0
+	n = split("exnref 105 arrayref 106 structref 107 i31ref 108 eqref 109 anyref 110 externref 111 funcref 112 nullref 113 nullexternref 114 nullfuncref 115 nullexnref 116", a, " ")
+	for (i = 1; i < n; i += 2)
+		SHORTREF[a[i]] = a[i + 1] + 0
+
+	op("unreachable nop", 0, "")
+	op("block loop if", 2, "BT")
+	op("else", 5, "")
+	op("br br_if", 12, "L")
+	op("br_table", 14, "BRT")
+	op("return", 15, "")
+	op("call", 16, "F")
+	op("return_call", 18, "F")
+	op("call_ref return_call_ref", 20, "T")
+	op("drop select", 26, "")
+	op("select.t", 28, "VT")
+	op("local.get local.set local.tee", 32, "X")
+	op("global.get global.set", 35, "G")
+	a[0] = "i32.load i64.load f32.load f64.load i32.load8_s i32.load8_u i32.load16_s i32.load16_u"
+	a[0] = a[0] " i64.load8_s i64.load8_u i64.load16_s i64.load16_u i64.load32_s i64.load32_u"
+	a[0] = a[0] " i32.store i64.store f32.store f64.store i32.store8 i32.store16 i64.store8 i64.store16 i64.store32"
+	op(a[0], 40, "M")
+	n = split(a[0], a, " ")
+	split("2 3 2 3 0 0 1 1 0 0 1 1 2 2 2 3 2 3 0 1 0 1 2", al, " ")
+	for (i = 1; i <= n; i++)
+		ALIGN[a[i]] = al[i] + 0
+	op("memory.size memory.grow", 63, "Z")
+	op("i32.const", 65, "I32")
+	op("i64.const", 66, "I64")
+	op("f32.const", 67, "F32")
+	op("f64.const", 68, "F64")
+	op(pre("i32", "eqz eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u"), 69, "")
+	op(pre("i64", "eqz eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u"), 80, "")
+	op(pre("f32", "eq ne lt gt le ge"), 91, "")
+	op(pre("f64", "eq ne lt gt le ge"), 97, "")
+	op(pre("i32", "clz ctz popcnt add sub mul div_s div_u rem_s rem_u and or xor shl shr_s shr_u rotl rotr"), 103, "")
+	op(pre("i64", "clz ctz popcnt add sub mul div_s div_u rem_s rem_u and or xor shl shr_s shr_u rotl rotr"), 121, "")
+	op(pre("f32", "abs neg ceil floor trunc nearest sqrt add sub mul div min max copysign"), 139, "")
+	op(pre("f64", "abs neg ceil floor trunc nearest sqrt add sub mul div min max copysign"), 153, "")
+	a[0] = "i32.wrap_i64 i32.trunc_f32_s i32.trunc_f32_u i32.trunc_f64_s i32.trunc_f64_u"
+	a[0] = a[0] " i64.extend_i32_s i64.extend_i32_u i64.trunc_f32_s i64.trunc_f32_u i64.trunc_f64_s i64.trunc_f64_u"
+	a[0] = a[0] " f32.convert_i32_s f32.convert_i32_u f32.convert_i64_s f32.convert_i64_u f32.demote_f64"
+	a[0] = a[0] " f64.convert_i32_s f64.convert_i32_u f64.convert_i64_s f64.convert_i64_u f64.promote_f32"
+	a[0] = a[0] " i32.reinterpret_f32 i64.reinterpret_f64 f32.reinterpret_i32 f64.reinterpret_i64"
+	a[0] = a[0] " i32.extend8_s i32.extend16_s i64.extend8_s i64.extend16_s i64.extend32_s"
+	op(a[0], 167, "")
+	op("ref.null", 208, "H")
+	op("ref.is_null", 209, "")
+	op("ref.func", 210, "F")
+	op("ref.eq ref.as_non_null", 211, "")
+	op("br_on_null br_on_non_null", 213, "L")
+	# 0xfb: GC
+	op("struct.new struct.new_default", 0, "T", 251)
+	op("struct.get struct.get_s struct.get_u struct.set", 2, "TF", 251)
+	op("array.new array.new_default", 6, "T", 251)
+	op("array.new_fixed", 8, "TN", 251)
+	op("array.new_data", 9, "TD", 251)
+	op("array.get array.get_s array.get_u array.set", 11, "T", 251)
+	op("array.len", 15, "", 251)
+	op("array.fill", 16, "T", 251)
+	op("array.copy", 17, "TT", 251)
+	op("array.init_data", 18, "TD", 251)
+	# the operand's & or ? picks the opcode, see body
+	OPB["ref.test"] = 20; OPK["ref.test"] = "R"
+	OPB["ref.cast"] = 22; OPK["ref.cast"] = "R"
+	op("br_on_cast br_on_cast_fail", 24, "BC", 251)
+	op("any.convert_extern extern.convert_any ref.i31 i31.get_s i31.get_u", 26, "", 251)
+	# 0xfc
+	a[0] = "i32.trunc_sat_f32_s i32.trunc_sat_f32_u i32.trunc_sat_f64_s i32.trunc_sat_f64_u"
+	a[0] = a[0] " i64.trunc_sat_f32_s i64.trunc_sat_f32_u i64.trunc_sat_f64_s i64.trunc_sat_f64_u"
+	op(a[0], 0, "", 252)
+	op("memory.copy", 10, "ZZ", 252)
+	op("memory.fill", 11, "Z", 252)
+	# not real ops: strlit TYPE "text" makes an array from a data segment of the text,
+	# typeidx TYPE & datalen DATA are i32.consts of a type's index & a data segment's length
+	OPB["strlit"] = ""; OPK["strlit"] = "TS"
+	OPB["typeidx"] = ""; OPK["typeidx"] = "TI"
+	OPB["datalen"] = ""; OPK["datalen"] = "DL"
+}
+
+# Each name gets the next opcode from start, after the prefix byte if there is one
+function op(names, start, kind, prefix,   a, n, i) {
+	n = split(names, a, " ")
+	for (i = 1; i <= n; i++) {
+		OPB[a[i]] = (prefix == "" ? "" : prefix " ") (start + i - 1)
+		OPK[a[i]] = kind
+	}
+}
+function pre(p, names,   a, n, i, s) {
+	n = split(names, a, " ")
+	s = ""
+	for (i = 1; i <= n; i++)
+		s = s (i > 1 ? " " : "") p "." a[i]
+	return s
+}
+
+# Bytes
+
+function b(x) { BUF[CB, BL[CB]++] = x + 0 }
+function bto(buf) { CB = buf; BL[buf] = 0 }
+# append buffer src to CB
+function bcat(src,   i, n) {
+	n = BL[src]
+	for (i = 0; i < n; i++)
+		BUF[CB, BL[CB]++] = BUF[src, i]
+}
+function uleb(n,   c) {
+	n += 0
+	if (n < 0 || n != int(n)) die("bad unsigned number " n)
+	do {
+		c = n % 128
+		n = (n - c) / 128
+		b(n > 0 ? c + 128 : c)
+	} while (n > 0)
+}
+function sleb(n,   c, done) {
+	n += 0
+	if (n != int(n)) die("bad integer " n)
+	do {
+		c = n % 128
+		if (c < 0) c += 128
+		n = (n - c) / 128
+		done = (n == 0 && c < 64) || (n == -1 && c >= 64)
+		b(done ? c : c + 128)
+	} while (!done)
+}
+function str(s,   i, n) {
+	n = length(s)
+	uleb(n)
+	for (i = 1; i <= n; i++)
+		b(ORD[substr(s, i, 1)])
+}
+
+# Literals
+
+function isint(t) { return t ~ /^[-+]?([0-9][0-9_]*|0[xX][0-9a-fA-F_]+)$/ || t ~ /^'.+'$/ }
+function isflt(t) { return t ~ /^[-+]?([0-9]+\.[0-9]*([eE][-+]?[0-9]+)?|[0-9]+[eE][-+]?[0-9]+)$/ }
+function isstr(t) { return t ~ /^"/ }
+
+function ival(t,   neg, v, i, bs) {
+	if (t ~ /^'/) {
+		if (sbytes(t, bs) != 1) die("a char literal is one byte: " t)
+		return bs[1]
+	}
+	neg = 0
+	if (t ~ /^[-+]/) {
+		neg = substr(t, 1, 1) == "-"
+		t = substr(t, 2)
+	}
+	gsub(/_/, "", t)
+	if (t ~ /^0[xX][0-9a-fA-F]+$/) {
+		v = 0
+		for (i = 3; i <= length(t); i++)
+			v = v * 16 + index("0123456789abcdef", tolower(substr(t, i, 1))) - 1
+	} else if (t ~ /^[0-9]+$/) {
+		v = t + 0
+	} else {
+		die("bad integer " t)
+	}
+	return neg ? -v : v
+}
+# i32 literals above 2^31 wrap round, so 0xffffffff is -1
+function i32v(t,   v) {
+	v = ival(t)
+	if (v >= 2^31 && v < 2^32) v -= 2^32
+	if (v < -2^31 || v >= 2^31) die("too big for i32: " t)
+	return v
+}
+
+# Bytes of a quoted token ("text" or 'c') into out[1..n], returns n
+function sbytes(tok, out,   s, n, i, L, c, d) {
+	s = substr(tok, 2, length(tok) - 2)
+	L = length(s)
+	n = 0
+	i = 1
+	while (i <= L) {
+		c = substr(s, i, 1)
+		if (c != "\\") {
+			out[++n] = ORD[c]
+			i++
+			continue
+		}
+		d = substr(s, i + 1, 1)
+		i += 2
+		if (d == "n") out[++n] = 10
+		else if (d == "t") out[++n] = 9
+		else if (d == "r") out[++n] = 13
+		else if (d == "0") out[++n] = 0
+		else if (d == "\\" || d == "\"" || d == "'") out[++n] = ORD[d]
+		else if (d == "x") {
+			out[++n] = ival("0x" substr(s, i, 2))
+			i += 2
+		} else die("bad escape \\" d " in " tok)
+	}
+	return n
+}
+function strtext(tok,   bs, n, i, s) {
+	if (!isstr(tok)) die("expected a string, got " tok)
+	n = sbytes(tok, bs)
+	s = ""
+	for (i = 1; i <= n; i++)
+		s = s sprintf("%c", bs[i])
+	return s
+}
+
+# IEEE float bits of a literal, nb is 4 or 8. Worked out with exact doubling & halving
+function fbytes(t, nb,   x, sign, e, m, eb, mb, bias, r, lo, hi, i) {
+	if (nb == 4) { eb = 8; mb = 23 } else { eb = 11; mb = 52 }
+	bias = 2^(eb - 1) - 1
+	sign = 0
+	if (t ~ /^-/) { sign = 1; t = substr(t, 2) }
+	else if (t ~ /^\+/) t = substr(t, 2)
+	if (t == "inf") { e = 2^eb - 1; m = 0 }
+	else if (t == "nan") { e = 2^eb - 1; m = 2^(mb - 1) }
+	else {
+		if (isint(t)) x = ival(t)
+		else if (isflt(t)) x = t + 0
+		else die("bad float " t)
+		if (x == 0) { e = 0; m = 0 }
+		else {
+			e = 0
+			while (x >= 2) { x /= 2; e++ }
+			while (x < 1) { x *= 2; e-- }
+			e += bias
+			if (e <= 0) {
+				# subnormal
+				m = rne(x * 2^(mb - 1 + e))
+				e = 0
+				if (m >= 2^mb) { m -= 2^mb; e = 1 }
+			} else {
+				m = rne((x - 1) * 2^mb)
+				if (m >= 2^mb) { m = 0; e++ }
+			}
+			if (e >= 2^eb - 1) { e = 2^eb - 1; m = 0 }
+		}
+	}
+	if (nb == 4) {
+		r = sign * 2^31 + e * 2^23 + m
+		for (i = 0; i < 4; i++) { b(r % 256); r = int(r / 256) }
+	} else {
+		lo = m % 2^32
+		hi = int(m / 2^32) + e * 2^20 + sign * 2^31
+		for (i = 0; i < 4; i++) { b(lo % 256); lo = int(lo / 256) }
+		for (i = 0; i < 4; i++) { b(hi % 256); hi = int(hi / 256) }
+	}
+}
+# round half to even
+function rne(v,   r, f) {
+	r = int(v)
+	f = v - r
+	if (f > 0.5 || (f == 0.5 && r % 2 == 1)) r++
+	return r
+}
+
+# Tokens & macros. Tokens to read are on a stack, PS[NP] is next & PL[NP] is where it's from
+
+function include(file, from,   dir, line, ln, n, toks, locs, i, rc) {
+	if (from != "" && file !~ /^\//) {
+		dir = from
+		sub(/[^\/]*$/, "", dir)
+		file = dir file
+	}
+	if (file in INCLUDED) return
+	INCLUDED[file] = 1
+	DEPS[++NDEPS] = file
+	n = 0
+	ln = 0
+	while ((rc = (getline line < file)) > 0) {
+		ln++
+		n = scanline(line, file ":" ln, toks, locs, n)
+	}
+	if (rc < 0) die("can't read " file)
+	close(file)
+	for (i = n; i >= 1; i--) {
+		PS[++NP] = toks[i]
+		PL[NP] = locs[i]
+	}
+}
+
+# Split a line into tokens: quoted text is one token, # starts a comment
+function scanline(s, at, toks, locs, n,   i, L, c, j, rest) {
+	L = length(s)
+	i = 1
+	while (i <= L) {
+		c = substr(s, i, 1)
+		if (c == " " || c == "\t" || c == "\r") { i++; continue }
+		if (c == "#") break
+		if (c == "\"" || c == "'") {
+			j = i + 1
+			while (j <= L && substr(s, j, 1) != c) {
+				if (substr(s, j, 1) == "\\") j++
+				j++
+			}
+			if (j > L) { HERE = at; die("unterminated quote") }
+			toks[++n] = substr(s, i, j - i + 1)
+			i = j + 1
+		} else {
+			rest = substr(s, i)
+			match(rest, /^[^ \t\r#"]+/)
+			toks[++n] = substr(rest, 1, RLENGTH)
+			i += RLENGTH
+		}
+		locs[n] = at
+	}
+	return n
+}
+
+function pop() {
+	if (NP == 0) die("unexpected end of input")
+	HERE = PL[NP]
+	return PS[NP--]
+}
+function resolve(t) { return (t in CONST) ? CONST[t] : t }
+function fileof(at) { sub(/:[0-9]+$/, "", at); return at }
+
+# Runs macros, include, const & enum, leaving the rest in T
+function expand(   t, at) {
+	while (NP > 0) {
+		t = pop()
+		at = HERE
+		if (t == "macro") defmacro()
+		else if (t == "include") include(strtext(pop()), fileof(at))
+		else if (t == "const") { t = pop(); CONST[t] = resolve(pop()) }
+		else if (t == "enum") doenum()
+		else if (t == "header") defheader(at)
+		else if (t in MACN) callmacro(t, at)
+		else {
+			T[++NT] = resolve(t)
+			TLOC[NT] = at
+		}
+	}
+}
+
+# macro NAME params.. { body }
+function defmacro(   name, t, np, nb, depth) {
+	name = pop()
+	if (name in MACN) die("macro " name " defined twice")
+	np = 0
+	while ((t = pop()) != "{")
+		MACP[name, ++np] = t
+	nb = 0
+	depth = 1
+	while (1) {
+		t = pop()
+		if (t == "{") depth++
+		else if (t == "}" && --depth == 0) break
+		MACB[name, ++nb] = t
+	}
+	MACN[name] = np
+	MACNB[name] = nb
+}
+
+# An arg is one token, or { tokens.. } which goes in where a body token is just @param.
+# The body goes back on the stack, so macros in it (& in args) get expanded too
+function callmacro(name, at,   np, i, t, p, val, multi, depth, n, out, j, tok, parts, m, k) {
+	if (++NEXPAND > 1000000) die("macros expand forever")
+	np = MACN[name]
+	for (i = 1; i <= np; i++) {
+		p = MACP[name, i]
+		t = pop()
+		if (t == "{") {
+			val[p] = ""
+			multi[p] = 1
+			depth = 1
+			n = 0
+			while (1) {
+				t = pop()
+				if (t == "{") depth++
+				else if (t == "}" && --depth == 0) break
+				val[p] = (n++ ? val[p] SUBSEP : "") t
+			}
+		} else {
+			val[p] = t
+			multi[p] = 0
+		}
+	}
+	UNIQ++
+	n = 0
+	for (j = 1; j <= MACNB[name]; j++) {
+		tok = MACB[name, j]
+		if (index(tok, "@") == 0) {
+			out[++n] = tok
+			continue
+		}
+		p = substr(tok, 2)
+		if (substr(tok, 1, 1) == "@" && (p in multi) && multi[p]) {
+			if (val[p] != "") {
+				m = split(val[p], parts, SUBSEP)
+				for (k = 1; k <= m; k++)
+					out[++n] = parts[k]
+			}
+			continue
+		}
+		out[++n] = subst(tok, val, multi)
+	}
+	for (j = n; j >= 1; j--) {
+		PS[++NP] = out[j]
+		PL[NP] = at
+	}
+}
+
+# @param inside a token becomes its arg, @@ becomes @ & a number new to each expansion
+function subst(tok, val, multi,   out, nm) {
+	out = ""
+	while (match(tok, /@(@|[A-Za-z_][A-Za-z0-9_]*)/)) {
+		out = out substr(tok, 1, RSTART - 1)
+		nm = substr(tok, RSTART + 1, RLENGTH - 1)
+		if (nm == "@") out = out "@" UNIQ
+		else if (!(nm in val)) die("macro has no parameter " nm)
+		else if (multi[nm]) die("block argument " nm " used inside a token")
+		else out = out val[nm]
+		tok = substr(tok, RSTART + RLENGTH)
+	}
+	return out tok
+}
+
+# enum [start] { NAMES.. }
+function doenum(   t, v) {
+	t = pop()
+	v = 0
+	if (t != "{") {
+		v = ival(resolve(t))
+		if (pop() != "{") die("enum wants {")
+	}
+	while ((t = pop()) != "}")
+		CONST[t] = v++
+}
+
+# header NAME { f1 f2 .. }: data for another module to start with, so it can share our types & call our funcs.
+# NAME_types holds our rec group of types & NAME_imports an import section importing f1 f2 .. from "rt".
+# NAME_f1 NAME_f2 .. are consts of their func indices there, NAME_count how many. Each f is exported
+function defheader(at,   name, t, n) {
+	name = pop()
+	if (pop() != "{") die("header wants {")
+	T[++NT] = "header"; TLOC[NT] = at
+	T[++NT] = name; TLOC[NT] = at
+	n = 0
+	while ((t = pop()) != "}") {
+		CONST[name "_" t] = n++
+		T[++NT] = t; TLOC[NT] = HERE
+	}
+	CONST[name "_count"] = n
+	T[++NT] = "}"; TLOC[NT] = at
+}
+
+# Reading T
+
+function tk() {
+	if (P > NT) die("unexpected end of input")
+	HERE = TLOC[P]
+	return T[P++]
+}
+function peek() { return P <= NT ? T[P] : "" }
+
+# Value types: i32 i64 f32 f64 v128, &name or &abstract for a ref, ?name for a nullable ref, or a short name like eqref
+function isvt(t) { return (t in NUMVT) || (t in SHORTREF) || t ~ /^[&?][A-Za-z_][A-Za-z0-9_.]*$/ }
+function isst(t) { return (t in PACKED) || isvt(t) }
+function vt(t,   h) {
+	if (t in NUMVT) b(NUMVT[t])
+	else if (t in PACKED) b(PACKED[t])
+	else if (t in SHORTREF) b(SHORTREF[t])
+	else if (isvt(t)) {
+		h = substr(t, 2)
+		if (substr(t, 1, 1) == "?") {
+			if (h in HEAPB) { b(HEAPB[h]); return }
+			b(99)
+		} else b(100)
+		heap(h)
+	} else die("bad type " t)
+}
+function heap(h) {
+	if (h in HEAPB) b(HEAPB[h])
+	else sleb(tyidx(h))
+}
+function tyidx(n) {
+	if (!(n in TYIDX)) die("no type " n)
+	return TYIDX[n]
+}
+
+# Pass A: declarations
+
+function passa(   t, i) {
+	P = 1
+	while (P <= NT) {
+		t = tk()
+		if (t == "type") decltype()
+		else if (t == "func") declfunc()
+		else if (t == "import") declimport()
+		else if (t == "global") declglobal()
+		else if (t == "data") decldata()
+		else if (t == "memory") {
+			MEMNAME = tk()
+			MEMMIN = ival(tk())
+			MEMMAX = isint(peek()) ? ival(tk()) : -1
+		} else if (t == "export") {
+			NEXP++
+			EXPREF[NEXP] = tk()
+			EXPAT[NEXP] = HERE
+			EXPNAME[NEXP] = isstr(peek()) ? strtext(tk()) : EXPREF[NEXP]
+		} else if (t == "start") STARTNAME = tk()
+		else if (t == "header") declheader()
+		else die("expected a declaration, got " t)
+	}
+	# imports come first in the index spaces
+	for (i = 1; i <= NDF; i++)
+		FIDX[DFNAME[i]] = NIF + i - 1
+	for (i = 1; i <= NDG; i++)
+		GIDX[DGNAME[i]] = NIG + i - 1
+}
+
+function newname(name) {
+	if (name in NAMES) die(name " declared twice")
+	NAMES[name] = 1
+}
+
+function newtype(name, kind,   k) {
+	k = NTY++
+	TYKIND[k] = kind
+	TYNAME[k] = name
+	TYSUP[k] = -1
+	TYOPEN[k] = 0
+	TYNF[k] = 0
+	if (name != "") {
+		if (name in TYIDX) die("type " name " declared twice")
+		TYIDX[name] = k
+	}
+	return k
+}
+
+# type NAME func params -> results
+# type NAME struct [open] [sub=SUPER] { [mut] name:type .. }
+# type NAME array [open] [sub=SUPER] [mut] type
+# A sub struct starts with its super's fields
+function decltype(   name, kind, k, t, sup, open, mut, i, j) {
+	name = tk()
+	kind = tk()
+	if (kind == "func") {
+		k = sigtype()
+		if (name in TYIDX) die("type " name " declared twice")
+		TYIDX[name] = k
+		if (TYNAME[k] == "") TYNAME[k] = name
+		return
+	}
+	if (kind != "struct" && kind != "array") die("type wants func, struct or array, got " kind)
+	sup = ""
+	open = 0
+	while (1) {
+		t = peek()
+		if (t == "open") { open = 1; P++ }
+		else if (t ~ /^sub=/) { sup = substr(t, 5); P++ }
+		else break
+	}
+	k = newtype(name, kind)
+	TYOPEN[k] = open
+	if (sup != "") {
+		if (!(sup in TYIDX)) die("super type " sup " has to be declared first")
+		j = TYIDX[sup]
+		if (TYKIND[j] != kind) die("super type " sup " is a " TYKIND[j])
+		if (!TYOPEN[j]) die("type " sup " needs open to have sub types")
+		TYSUP[k] = j
+		if (kind == "struct")
+			for (i = 0; i < TYNF[j]; i++)
+				addfield(k, TYFN[j, i], TYF[j, i], TYFM[j, i])
+	}
+	if (kind == "struct") {
+		if (tk() != "{") die("struct wants {")
+		mut = 0
+		while ((t = tk()) != "}") {
+			if (t == "mut") { mut = 1; continue }
+			if (!match(t, /^[A-Za-z_][A-Za-z0-9_]*:/)) die("field wants name:type, got " t)
+			addfield(k, substr(t, 1, RLENGTH - 1), substr(t, RLENGTH + 1), mut)
+			mut = 0
+		}
+	} else {
+		mut = 0
+		if (peek() == "mut") { mut = 1; P++ }
+		t = tk()
+		if (!isst(t)) die("bad array element type " t)
+		TYNF[k] = 1
+		TYF[k, 0] = t
+		TYFM[k, 0] = mut
+		TYFN[k, 0] = ""
+	}
+}
+function addfield(k, nm, ty, mut,   i) {
+	if (!isst(ty)) die("bad field type " ty)
+	i = TYNF[k]++
+	TYFN[k, i] = nm
+	TYF[k, i] = ty
+	TYFM[k, i] = mut
+	if ((k, nm) in FIELDIX) die("field " nm " declared twice")
+	FIELDIX[k, nm] = i
+}
+
+# params -> results, params being types or name:type. Names go in SIGPN[1..NSIGP]
+function sigtype(   ps, rs, t) {
+	ps = ""
+	rs = ""
+	NSIGP = 0
+	while (1) {
+		t = peek()
+		if (match(t, /^[A-Za-z_][A-Za-z0-9_]*:/)) {
+			SIGPN[++NSIGP] = substr(t, 1, RLENGTH - 1)
+			t = substr(t, RLENGTH + 1)
+			if (!isvt(t)) die("bad param type " t)
+		} else if (isvt(t)) SIGPN[++NSIGP] = ""
+		else break
+		ps = ps (ps == "" ? "" : " ") t
+		P++
+	}
+	if (peek() == "->") {
+		P++
+		while (isvt(peek()))
+			rs = rs (rs == "" ? "" : " ") tk()
+	}
+	return intern(ps, rs)
+}
+# Func types are shared by signature: all types are one rec group, where 2 declarations are 2 distinct types
+function intern(ps, rs,   key, k, n, a, i) {
+	key = ps "->" rs
+	if (key in SIGIDX) return SIGIDX[key]
+	k = newtype("", "func")
+	SIGIDX[key] = k
+	n = split(ps, a, " ")
+	TYNP[k] = n
+	for (i = 1; i <= n; i++) TYP[k, i] = a[i]
+	n = split(rs, a, " ")
+	TYNR[k] = n
+	for (i = 1; i <= n; i++) TYR[k, i] = a[i]
+	return k
+}
+
+# func NAME params -> results, code.. end
+function declfunc(   name, i, j) {
+	name = tk()
+	newname(name)
+	i = ++NDF
+	DFNAME[i] = name
+	DFTY[i] = sigtype()
+	for (j = 1; j <= NSIGP; j++)
+		DFPN[i, j] = SIGPN[j]
+	DFSTART[i] = P
+	bto("skip")
+	body(0)
+}
+
+# import func NAME "mod" "field" params -> results
+# import global NAME "mod" "field" [mut] type
+# import memory NAME "mod" "field" min [max]
+function declimport(   kind, name, m, f) {
+	kind = tk()
+	name = tk()
+	newname(name)
+	m = strtext(tk())
+	f = strtext(tk())
+	if (kind == "func") {
+		FIDX[name] = NIF
+		IFNAME[NIF] = name
+		IFMOD[NIF] = m
+		IFFLD[NIF] = f
+		IFTY[NIF] = sigtype()
+		NIF++
+	} else if (kind == "global") {
+		GIDX[name] = NIG
+		IGNAME[NIG] = name
+		IGMOD[NIG] = m
+		IGFLD[NIG] = f
+		IGMUT[NIG] = 0
+		if (peek() == "mut") { IGMUT[NIG] = 1; P++ }
+		IGTY[NIG] = tk()
+		if (!isvt(IGTY[NIG])) die("bad global type " IGTY[NIG])
+		NIG++
+	} else if (kind == "memory") {
+		MEMNAME = name
+		MEMIMP = 1
+		MEMMOD = m
+		MEMFLD = f
+		MEMMIN = ival(tk())
+		MEMMAX = isint(peek()) ? ival(tk()) : -1
+	} else die("can't import a " kind)
+}
+
+# global NAME [mut] type [= code.. end]. Without = it starts as 0 or null
+function declglobal(   name, i) {
+	name = tk()
+	newname(name)
+	i = ++NDG
+	DGNAME[i] = name
+	DGMUT[i] = 0
+	if (peek() == "mut") { DGMUT[i] = 1; P++ }
+	DGTY[i] = tk()
+	if (!isvt(DGTY[i])) die("bad global type " DGTY[i])
+	DGSTART[i] = 0
+	if (peek() == "=") {
+		P++
+		DGSTART[i] = P
+		bto("skip")
+		body(0)
+	}
+}
+
+# data NAME [at=offset] items.., items being strings or bytes. Without at= it's passive
+function decldata(   name, i, n, t, bs, m, k) {
+	name = tk()
+	if (name in DATAIDX) die("data " name " declared twice")
+	i = NDATA++
+	DATAIDX[name] = i
+	DATAOFF[i] = -1
+	if (peek() ~ /^at=/) DATAOFF[i] = ival(substr(tk(), 4))
+	n = 0
+	while (1) {
+		t = peek()
+		if (isstr(t)) {
+			P++
+			m = sbytes(t, bs)
+			for (k = 1; k <= m; k++) DB[i, n++] = bs[k]
+		} else if (isint(t)) {
+			P++
+			k = ival(t)
+			if (k < -128 || k > 255) die("not a byte: " t)
+			DB[i, n++] = k < 0 ? k + 256 : k
+		} else break
+	}
+	DBN[i] = n
+}
+
+function declheader(   name, t) {
+	if (HDRN != "") die("only one header")
+	name = tk()
+	HDRT = newdata(name "_types")
+	HDRI = newdata(name "_imports")
+	HDRN = 0
+	while ((t = tk()) != "}") {
+		HDRF[++HDRN] = t
+		NEXP++
+		EXPREF[NEXP] = t
+		EXPAT[NEXP] = HERE
+		EXPNAME[NEXP] = t
+	}
+}
+function newdata(name,   i) {
+	if (name in DATAIDX) die("data " name " declared twice")
+	i = NDATA++
+	DATAIDX[name] = i
+	DATAOFF[i] = -1
+	DBN[i] = 0
+	return i
+}
+# Fills the header's data. Types have to be all known by then, assemble checks no more came after
+function buildheader(   save, i, k, f) {
+	save = CB
+	HDRNTY = NTY
+	bto("hdr")
+	b(78)
+	uleb(NTY)
+	for (k = 0; k < NTY; k++) typedef(k)
+	hdrdata(HDRT)
+	bto("hdr")
+	uleb(HDRN)
+	for (i = 1; i <= HDRN; i++) {
+		f = HDRF[i]
+		if (!(f in FIDX) || FIDX[f] < NIF) die("header: " f " isn't a func defined here")
+		str("rt")
+		str(f)
+		b(0)
+		uleb(DFTY[FIDX[f] - NIF + 1])
+	}
+	hdrdata(HDRI)
+	HDRBUILT = 1
+	CB = save
+}
+function hdrdata(d,   j) {
+	for (j = 0; j < BL["hdr"]; j++) DB[d, j] = BUF["hdr", j]
+	DBN[d] = BL["hdr"]
+}
+function datalen(x,   i) {
+	i = dataidx(x)
+	if (HDRN != "" && (i == HDRT || i == HDRI) && !HDRBUILT) buildheader()
+	return DBN[i]
+}
+
+# Code. Pass A calls this with enc 0 to step over it, which only needs the syntax.
+# Pass B calls it with enc 1, once all names are known
+
+function body(enc,   t, d, lbl, k, ops, n, i, a, x, y) {
+	d = 0
+	while (1) {
+		t = tk()
+		if (t == "end") {
+			b(11)
+			if (d == 0) return
+			d--
+			continue
+		}
+		if (t == "local") {
+			while (match(peek(), /^[A-Za-z_][A-Za-z0-9_]*:/)) {
+				x = tk()
+				if (enc) addlocal(substr(x, 1, index(x, ":") - 1), substr(x, index(x, ":") + 1))
+			}
+			continue
+		}
+		if (t in OPK) {
+			k = OPK[t]
+			if (k == "R") {
+				x = tk()
+				b(251)
+				b(OPB[t] + (substr(x, 1, 1) == "?"))
+				if (enc) heap(substr(x, 2))
+				continue
+			}
+			n = split(OPB[t], ops, " ")
+			for (i = 1; i <= n; i++) b(ops[i])
+			if (k == "") continue
+			if (k == "BT") {
+				x = ""
+				if (peek() ~ /^\$/) x = tk()
+				blocktype(enc)
+				lbl[++d] = x
+			} else if (k == "L") {
+				x = tk()
+				if (enc) uleb(labeldepth(x, lbl, d))
+			} else if (k == "BRT") {
+				n = split(tk(), a, ",")
+				uleb(n - 1)
+				if (enc) for (i = 1; i <= n; i++) uleb(labeldepth(a[i], lbl, d))
+			} else if (k == "F") {
+				x = tk()
+				if (enc) {
+					y = funcidx(x)
+					uleb(y)
+					if (t == "ref.func") REFD[y] = 1
+				}
+			} else if (k == "T") {
+				x = tk()
+				if (enc) uleb(tyidx(x))
+			} else if (k == "TF") {
+				x = tk()
+				y = tk()
+				if (enc) { uleb(tyidx(x)); uleb(fieldidx(x, y)) }
+			} else if (k == "TT") {
+				x = tk()
+				y = tk()
+				if (enc) { uleb(tyidx(x)); uleb(tyidx(y)) }
+			} else if (k == "TN") {
+				x = tk()
+				y = tk()
+				if (enc) { uleb(tyidx(x)); uleb(ival(y)) }
+			} else if (k == "TD") {
+				x = tk()
+				y = tk()
+				if (enc) { uleb(tyidx(x)); uleb(dataidx(y)) }
+			} else if (k == "TI") {
+				x = tk()
+				if (enc) { b(65); sleb(tyidx(x)) }
+			} else if (k == "DL") {
+				x = tk()
+				if (enc) { b(65); sleb(datalen(x)) }
+			} else if (k == "TS") {
+				x = tk()
+				y = tk()
+				if (enc) strlit(x, y)
+			} else if (k == "X") {
+				x = tk()
+				if (enc) uleb(localidx(x))
+			} else if (k == "G") {
+				x = tk()
+				if (enc) uleb(globalidx(x))
+			} else if (k == "I32") sleb(i32v(tk()))
+			else if (k == "I64") sleb(ival(tk()))
+			else if (k == "F32") fbytes(tk(), 4)
+			else if (k == "F64") fbytes(tk(), 8)
+			else if (k == "M") memarg(t)
+			else if (k == "Z") b(0)
+			else if (k == "ZZ") { b(0); b(0) }
+			else if (k == "H") {
+				x = tk()
+				if (enc) heap(x)
+			} else if (k == "BC") {
+				y = tk()
+				x = tk()
+				t = tk()
+				b((substr(x, 1, 1) == "?") + 2 * (substr(t, 1, 1) == "?"))
+				if (enc) { uleb(labeldepth(y, lbl, d)); heap(substr(x, 2)); heap(substr(t, 2)) }
+			} else if (k == "VT") {
+				x = tk()
+				uleb(1)
+				if (enc) vt(x)
+			} else die("bad op kind " k)
+			continue
+		}
+		# shorthands: 5 & 'c' are i32.const, 1.5 f64.const, x gets a local or global or calls a function,
+		# =x sets a local or global, :=x tees a local
+		if (isint(t)) { b(65); sleb(i32v(t)); continue }
+		if (isflt(t)) { b(68); fbytes(t, 8); continue }
+		if (t ~ /^:=[A-Za-z_]/) {
+			b(34)
+			if (enc) uleb(localidx(substr(t, 3)))
+			continue
+		}
+		if (t ~ /^=[A-Za-z_]/) {
+			if (enc) {
+				x = substr(t, 2)
+				if (x in LOCIDX) { b(33); uleb(LOCIDX[x]) }
+				else if (x in GIDX) { b(36); uleb(GIDX[x]) }
+				else die("no local or global " x)
+			}
+			continue
+		}
+		if (t ~ /^[A-Za-z_][A-Za-z0-9_.]*$/) {
+			if (enc) {
+				if (t in LOCIDX) { b(32); uleb(LOCIDX[t]) }
+				else if (t in GIDX) { b(35); uleb(GIDX[t]) }
+				else if (t in FIDX) { b(16); uleb(FIDX[t]) }
+				else die("unknown word " t)
+			}
+			continue
+		}
+		die("can't read " t)
+	}
+}
+
+# -> types.. for results, or type=NAME for a func type. Neither is an empty block type
+function blocktype(enc,   t, rs, n) {
+	t = peek()
+	if (t == "->") {
+		P++
+		rs = ""
+		n = 0
+		while (isvt(peek()))
+			rs = rs (n++ ? " " : "") tk()
+		if (n == 0) b(64)
+		else if (n == 1) { if (enc) vt(rs) }
+		else if (enc) sleb(intern("", rs))
+	} else if (t ~ /^type=/) {
+		P++
+		if (enc) sleb(tyidx(substr(t, 6)))
+	} else b(64)
+}
+
+# a label is $name or a number of blocks out
+function labeldepth(x, lbl, d,   i) {
+	if (x ~ /^[0-9]+$/) return x + 0
+	for (i = d; i >= 1; i--)
+		if (lbl[i] == x) return d - i
+	die("no label " x)
+}
+
+# offset=N & align=N (in bytes) can follow a load or store
+function memarg(t,   al, off, x) {
+	al = ALIGN[t]
+	off = 0
+	while (1) {
+		x = peek()
+		if (x ~ /^offset=/) { off = ival(substr(x, 8)); P++ }
+		else if (x ~ /^align=/) {
+			x = ival(substr(x, 7))
+			for (al = 0; 2^al < x; al++);
+			if (2^al != x) die("align must be a power of 2")
+			P++
+		} else break
+	}
+	uleb(al)
+	uleb(off)
+}
+
+# strlit TYPE "text": i32.const 0, i32.const length, array.new_data TYPE with a data segment
+# holding the text. The same text shares a segment
+function strlit(ty, s,   i, n, bs, k, sz) {
+	if (!isstr(s)) die("strlit wants a string, got " s)
+	if (s in LITSEG) i = LITSEG[s]
+	else {
+		n = sbytes(s, bs)
+		i = NDATA++
+		DATAOFF[i] = -1
+		for (k = 1; k <= n; k++) DB[i, k - 1] = bs[k]
+		DBN[i] = n
+		LITSEG[s] = i
+	}
+	k = tyidx(ty)
+	if (TYKIND[k] != "array") die("strlit wants an array type")
+	ty = TYF[k, 0]
+	sz = ty == "i8" ? 1 : ty == "i16" ? 2 : ty == "i32" || ty == "f32" ? 4 : 8
+	if (DBN[i] % sz) die("strlit text isn't a whole number of elements")
+	b(65); sleb(0)
+	b(65); sleb(DBN[i] / sz)
+	b(251); b(9); uleb(k); uleb(i)
+}
+
+function addlocal(nm, ty) {
+	if (!isvt(ty)) die("bad local type " ty)
+	if (nm != "") {
+		if (nm in LOCIDX) die("local " nm " declared twice")
+		LOCIDX[nm] = NLOC
+	}
+	LOCTY[NLOC] = ty
+	LOCNM[NLOC] = nm
+	NLOC++
+}
+function localidx(x) {
+	if (!(x in LOCIDX)) die("no local " x)
+	return LOCIDX[x]
+}
+function globalidx(x) {
+	if (!(x in GIDX)) die("no global " x)
+	return GIDX[x]
+}
+function funcidx(x) {
+	if (!(x in FIDX)) die("no function " x)
+	return FIDX[x]
+}
+function dataidx(x) {
+	if (!(x in DATAIDX)) die("no data " x)
+	return DATAIDX[x]
+}
+function fieldidx(ty, f,   k) {
+	k = tyidx(ty)
+	if (TYKIND[k] != "struct") die(ty " isn't a struct")
+	if (f ~ /^[0-9]+$/) return f + 0
+	if (!((k, f) in FIELDIX)) die(ty " has no field " f)
+	return FIELDIX[k, f]
+}
+
+# Pass B: code
+
+function passb(   i, j) {
+	for (i = 1; i <= NDF; i++) {
+		delete LOCIDX
+		NLOC = 0
+		for (j = 1; j <= TYNP[DFTY[i]]; j++)
+			addlocal(DFPN[i, j], TYP[DFTY[i], j])
+		NPARAM = NLOC
+		P = DFSTART[i]
+		bto("body")
+		body(1)
+		bto("fn")
+		localsvec()
+		bcat("body")
+		CB = "code"
+		uleb(BL["fn"])
+		bcat("fn")
+		FLN[i] = NLOC
+		for (j = 0; j < NLOC; j++)
+			FLNM[i, j] = LOCNM[j]
+	}
+	bto("glob")
+	for (i = 1; i <= NDG; i++) {
+		vt(DGTY[i])
+		b(DGMUT[i])
+		if (DGSTART[i]) {
+			delete LOCIDX
+			NLOC = 0
+			P = DGSTART[i]
+			body(1)
+		} else zeroinit(DGTY[i])
+	}
+}
+
+# locals past the params, runs of one type grouped
+function localsvec(   j, k, n) {
+	n = 0
+	for (j = NPARAM; j < NLOC; j++)
+		if (j == NPARAM || LOCTY[j] != LOCTY[j - 1]) n++
+	uleb(n)
+	j = NPARAM
+	while (j < NLOC) {
+		k = j
+		while (k < NLOC && LOCTY[k] == LOCTY[j]) k++
+		uleb(k - j)
+		vt(LOCTY[j])
+		j = k
+	}
+}
+
+function zeroinit(t,   i) {
+	if (t == "i32") { b(65); b(0) }
+	else if (t == "i64") { b(66); b(0) }
+	else if (t == "f32") { b(67); for (i = 0; i < 4; i++) b(0) }
+	else if (t == "f64") { b(68); for (i = 0; i < 8; i++) b(0) }
+	else if (t in SHORTREF) { b(208); b(SHORTREF[t]) }
+	else if (substr(t, 1, 1) == "?") { b(208); heap(substr(t, 2)) }
+	else die("global of type " t " needs = to start it")
+	b(11)
+}
+
+# Sections
+
+function assemble(   i, k, n) {
+	bto("out")
+	b(0); b(97); b(115); b(109)
+	b(1); b(0); b(0); b(0)
+	if (NTY) {
+		bto("sec")
+		uleb(1)
+		b(78)
+		uleb(NTY)
+		for (k = 0; k < NTY; k++) typedef(k)
+		section(1)
+	}
+	n = NIF + NIG + (MEMIMP ? 1 : 0)
+	if (n) {
+		bto("sec")
+		uleb(n)
+		for (i = 0; i < NIF; i++) { str(IFMOD[i]); str(IFFLD[i]); b(0); uleb(IFTY[i]) }
+		if (MEMIMP) { str(MEMMOD); str(MEMFLD); b(2); limits() }
+		for (i = 0; i < NIG; i++) { str(IGMOD[i]); str(IGFLD[i]); b(3); vt(IGTY[i]); b(IGMUT[i]) }
+		section(2)
+	}
+	if (NDF) {
+		bto("sec")
+		uleb(NDF)
+		for (i = 1; i <= NDF; i++) uleb(DFTY[i])
+		section(3)
+	}
+	if (MEMNAME != "" && !MEMIMP) {
+		bto("sec")
+		uleb(1)
+		limits()
+		section(5)
+	}
+	if (NDG) {
+		bto("sec")
+		uleb(NDG)
+		bcat("glob")
+		section(6)
+	}
+	if (NEXP) {
+		bto("sec")
+		uleb(NEXP)
+		for (i = 1; i <= NEXP; i++) exportdesc(i)
+		section(7)
+	}
+	if (STARTNAME != "") {
+		bto("sec")
+		uleb(funcidx(STARTNAME))
+		section(8)
+	}
+	# funcs ref.func names go in a declarative segment
+	n = 0
+	for (k in REFD) n++
+	if (n) {
+		bto("sec")
+		uleb(1)
+		uleb(3)
+		b(0)
+		uleb(n)
+		for (k in REFD) uleb(k)
+		section(9)
+	}
+	if (HDRN != "") {
+		if (!HDRBUILT) buildheader()
+		else if (HDRNTY != NTY) die("types were added after the header was made")
+	}
+	if (NDATA) {
+		bto("sec")
+		uleb(NDATA)
+		section(12)
+	}
+	if (NDF) {
+		bto("sec")
+		uleb(NDF)
+		bcat("code")
+		section(10)
+	}
+	if (NDATA) {
+		bto("sec")
+		uleb(NDATA)
+		for (i = 0; i < NDATA; i++) dataseg(i)
+		section(11)
+	}
+	namesec()
+}
+function section(id) {
+	CB = "out"
+	b(id)
+	uleb(BL["sec"])
+	bcat("sec")
+}
+
+function typedef(k,   i) {
+	if (TYOPEN[k] || TYSUP[k] >= 0) {
+		b(TYOPEN[k] ? 80 : 79)
+		if (TYSUP[k] >= 0) { uleb(1); uleb(TYSUP[k]) }
+		else uleb(0)
+	}
+	if (TYKIND[k] == "func") {
+		b(96)
+		uleb(TYNP[k])
+		for (i = 1; i <= TYNP[k]; i++) vt(TYP[k, i])
+		uleb(TYNR[k])
+		for (i = 1; i <= TYNR[k]; i++) vt(TYR[k, i])
+	} else if (TYKIND[k] == "struct") {
+		b(95)
+		uleb(TYNF[k])
+		for (i = 0; i < TYNF[k]; i++) { vt(TYF[k, i]); b(TYFM[k, i]) }
+	} else {
+		b(94)
+		vt(TYF[k, 0])
+		b(TYFM[k, 0])
+	}
+}
+
+function limits() {
+	if (MEMMAX >= 0) { b(1); uleb(MEMMIN); uleb(MEMMAX) }
+	else { b(0); uleb(MEMMIN) }
+}
+
+function exportdesc(i,   r) {
+	r = EXPREF[i]
+	HERE = EXPAT[i]
+	str(EXPNAME[i])
+	if (r in FIDX) { b(0); uleb(FIDX[r]) }
+	else if (r in GIDX) { b(3); uleb(GIDX[r]) }
+	else if (r == MEMNAME) { b(2); uleb(0) }
+	else die("nothing named " r " to export")
+}
+
+function dataseg(i,   j) {
+	if (DATAOFF[i] < 0) uleb(1)
+	else {
+		uleb(0)
+		b(65)
+		sleb(DATAOFF[i])
+		b(11)
+	}
+	uleb(DBN[i])
+	for (j = 0; j < DBN[i]; j++) b(DB[i, j])
+}
+
+# name section, so engine errors & stack traces use our names
+function namesec(   i, j, k, n) {
+	bto("nm")
+	str("name")
+	bto("sub")
+	uleb(NIF + NDF)
+	for (i = 0; i < NIF; i++) { uleb(i); str(IFNAME[i]) }
+	for (i = 1; i <= NDF; i++) { uleb(NIF + i - 1); str(DFNAME[i]) }
+	subsec(1)
+	bto("sub")
+	uleb(NDF)
+	for (i = 1; i <= NDF; i++) {
+		uleb(NIF + i - 1)
+		n = 0
+		for (j = 0; j < FLN[i]; j++) if (FLNM[i, j] != "") n++
+		uleb(n)
+		for (j = 0; j < FLN[i]; j++)
+			if (FLNM[i, j] != "") { uleb(j); str(FLNM[i, j]) }
+	}
+	subsec(2)
+	bto("sub")
+	n = 0
+	for (k = 0; k < NTY; k++) if (TYNAME[k] != "") n++
+	uleb(n)
+	for (k = 0; k < NTY; k++)
+		if (TYNAME[k] != "") { uleb(k); str(TYNAME[k]) }
+	subsec(4)
+	bto("sub")
+	uleb(NIG + NDG)
+	for (i = 0; i < NIG; i++) { uleb(i); str(IGNAME[i]) }
+	for (i = 1; i <= NDG; i++) { uleb(NIG + i - 1); str(DGNAME[i]) }
+	subsec(7)
+	bto("sub")
+	n = 0
+	for (k = 0; k < NTY; k++) if (TYKIND[k] == "struct" && TYNF[k]) n++
+	uleb(n)
+	for (k = 0; k < NTY; k++) {
+		if (TYKIND[k] != "struct" || !TYNF[k]) continue
+		uleb(k)
+		uleb(TYNF[k])
+		for (j = 0; j < TYNF[k]; j++) { uleb(j); str(TYFN[k, j]) }
+	}
+	subsec(10)
+	CB = "out"
+	b(0)
+	uleb(BL["nm"])
+	bcat("nm")
+}
+function subsec(id) {
+	CB = "nm"
+	b(id)
+	uleb(BL["sub"])
+	bcat("sub")
+}
+
+function writeout(file,   i, n, dep) {
+	n = BL["out"]
+	for (i = 0; i < n; i++)
+		printf "%c", BUF["out", i] > file
+	close(file)
+	dep = file ".d"
+	printf "%s:", file > dep
+	for (i = 1; i <= NDEPS; i++)
+		printf " %s", DEPS[i] > dep
+	printf "\n" > dep
+	close(dep)
+}

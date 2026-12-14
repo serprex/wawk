@@ -1,0 +1,5 @@
+(begin (block ((expr (assign = (var FS) (str ":"))))))
+(main (regex "^#") (block ((next))))
+(range (binary == (var NR) (num 1)) (regex "end") (block ((print > ((field (num 1)) (field (num 2))) (str "out")))))
+(main (binary > (field (num 3)) (num 100)) _)
+(end (block ((print _ ((var NR)) _))))

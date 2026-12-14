@@ -1,0 +1,10 @@
+{
+  "name": "wawk",
+  "version": "0.0.0",
+  "description": "awk in WebAssembly, assembled by awk",
+  "type": "module",
+  "main": "./wawk.js",
+  "bin": "./main.js",
+  "scripts": { "test": "./scripts/test.js" },
+  "license": "MIT"
+}

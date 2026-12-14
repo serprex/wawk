@@ -1,0 +1,734 @@
+# Recursive descent parser, one token of lookahead in tok. Each level of precedence is a function,
+# lowest first: expr (assignment), ternary, orexpr, andexpr, inexpr, matchexpr, relexpr, concatexpr,
+# additive, mul, unary, power, postfix, primary.
+# nogt is set in print's args, where > and | redirect. Inside ( ) [ ] & call args they're operators again
+
+global nogt mut i32
+global prog mut ?node
+
+func advance lex0 =tok end
+func expect t:i32
+	tok t i32.ne if unexpected end
+	advance
+end
+func optnl
+	loop $l is T_NEWLINE if advance br $l end end
+end
+func skipterms
+	loop $l is T_NEWLINE is T_SEMI i32.or if advance br $l end end
+end
+
+func mknode k:i32 -> &node
+	local n:&node
+	struct.new_default node =n
+	set n kind k
+	set n line tokline
+	n
+end
+func mkbin k:i32 o:i32 l:?node r:?node -> &node
+	local n:&node
+	k mknode =n
+	set n op o
+	set n a l
+	set n b r
+	n
+end
+func mkvar -> &node
+	local n:&node
+	N_VAR mknode =n
+	set n str tokstr
+	advance
+	n
+end
+
+func islvalue e:?node -> i32
+	local k:i32
+	e ref.is_null if 0 return end
+	get e kind =k
+	k N_VAR i32.eq k N_INDEX i32.eq i32.or k N_FIELD i32.eq i32.or
+end
+
+# program: items split by newlines & ;
+func program -> ?node
+	local n:?node local head:?node local tail:?node local it:?node
+	N_PROGRAM mknode =n
+	advance
+	skipterms
+	block $done
+		loop $l
+			is T_EOF br_if $done
+			item =it
+			push head tail it
+			skipterms
+			br $l
+		end
+	end
+	set n a head
+	n
+end
+
+func item -> ?node
+	local n:?node local p:?node
+	is T_FUNCTION if funcdef return end
+	is T_BEGIN is T_END i32.or if
+		is T_BEGIN if -> i32 N_BEGIN else N_END end mknode =n
+		advance
+		is T_LBRACE i32.eqz if unexpected end
+		set n a blockstmt
+		n return
+	end
+	is T_LBRACE if
+		N_MAIN mknode =n
+		set n b blockstmt
+		n return
+	end
+	expr =p
+	is T_COMMA if
+		advance
+		optnl
+		N_RANGE mknode =n
+		set n a p
+		set n b expr
+		is T_LBRACE if set n c blockstmt end
+		n return
+	end
+	N_MAIN mknode =n
+	set n a p
+	is T_LBRACE if set n b blockstmt end
+	n
+end
+
+# function name(params) { body }
+func funcdef -> ?node
+	local n:?node local head:?node local tail:?node local p:?node
+	advance
+	is T_NAME is T_FUNC_NAME i32.or i32.eqz if unexpected end
+	N_FUNC mknode =n
+	set n str tokstr
+	advance
+	T_LPAREN expect
+	optnl
+	block $done
+		loop $l
+			is T_RPAREN br_if $done
+			is T_NAME i32.eqz if unexpected end
+			mkvar =p
+			push head tail p
+			optnl
+			is T_COMMA if
+				advance
+				optnl
+				br $l
+			end
+			is T_RPAREN i32.eqz if unexpected end
+		end
+	end
+	advance
+	optnl
+	set n a head
+	is T_LBRACE i32.eqz if unexpected end
+	set n b blockstmt
+	n
+end
+
+func blockstmt -> ?node
+	local n:?node
+	N_BLOCK mknode =n
+	T_LBRACE expect
+	set n a stmtlist
+	T_RBRACE expect
+	n
+end
+
+# statements up to a }
+func stmtlist -> ?node
+	local head:?node local tail:?node local s:?node
+	block $done
+		loop $l
+			skipterms
+			is T_RBRACE br_if $done
+			is T_EOF if unexpected end
+			stmt =s
+			s ref.is_null i32.eqz if push head tail s end
+			br $l
+		end
+	end
+	head
+end
+
+func stmt -> ?node
+	local e:?node
+	is T_LBRACE if blockstmt return end
+	is T_IF if ifstmt return end
+	is T_WHILE if whilestmt return end
+	is T_DO if dostmt return end
+	is T_FOR if forstmt return end
+	is T_SEMI if
+		advance
+		ref.null node return
+	end
+	simple =e
+	endsimple
+	e
+end
+
+# a simple statement ends with ; or a newline, or before } or the end
+func atend -> i32
+	is T_SEMI is T_NEWLINE i32.or is T_RBRACE i32.or is T_EOF i32.or
+end
+func endsimple
+	is T_SEMI is T_NEWLINE i32.or if advance return end
+	is T_RBRACE is T_EOF i32.or if return end
+	unexpected
+end
+
+func ifstmt -> ?node
+	local n:?node
+	N_IF mknode =n
+	advance
+	T_LPAREN expect
+	set n a expr
+	T_RPAREN expect
+	optnl
+	set n b stmt
+	# else can come after newlines, which are skipped either way
+	optnl
+	is T_ELSE if
+		advance
+		optnl
+		set n c stmt
+	end
+	n
+end
+
+func whilestmt -> ?node
+	local n:?node
+	N_WHILE mknode =n
+	advance
+	T_LPAREN expect
+	set n a expr
+	T_RPAREN expect
+	optnl
+	set n b stmt
+	n
+end
+
+func dostmt -> ?node
+	local n:?node
+	N_DO mknode =n
+	advance
+	optnl
+	set n a stmt
+	optnl
+	T_WHILE expect
+	T_LPAREN expect
+	set n b expr
+	T_RPAREN expect
+	endsimple
+	n
+end
+
+# for (init; cond; step) or for (var in array). The latter parses as an in expression first
+func forstmt -> ?node
+	local n:?node local first:?node
+	advance
+	T_LPAREN expect
+	is T_SEMI i32.eqz if forpart =first end
+	is T_RPAREN if
+		first isforin i32.eqz if unexpected end
+		N_FORIN mknode =n
+		set n a { first struct.get node a }
+		set n b { first struct.get node b }
+		advance
+		optnl
+		set n c stmt
+		n return
+	end
+	N_FOR mknode =n
+	set n a first
+	T_SEMI expect
+	optnl
+	is T_SEMI i32.eqz if set n b expr end
+	T_SEMI expect
+	optnl
+	is T_RPAREN i32.eqz if set n c forpart end
+	T_RPAREN expect
+	optnl
+	set n d stmt
+	n
+end
+# init & step of a for are simple statements, so print & delete can go there too
+func forpart -> ?node
+	is T_PRINT is T_PRINTF i32.or is T_DELETE i32.or if simple return end
+	expr
+end
+func isforin e:?node -> i32
+	e ref.is_null if 0 return end
+	get e kind N_IN i32.ne if 0 return end
+	e struct.get node a struct.get node kind N_VAR i32.eq
+	e struct.get node a struct.get node next ref.is_null i32.and
+end
+
+func simple -> ?node
+	local n:?node
+	is T_PRINT is T_PRINTF i32.or if printstmt return end
+	is T_DELETE if deletestmt return end
+	is T_BREAK if N_BREAK leaf return end
+	is T_CONTINUE if N_CONTINUE leaf return end
+	is T_NEXT if N_NEXT leaf return end
+	is T_NEXTFILE if N_NEXTFILE leaf return end
+	is T_EXIT is T_RETURN i32.or if
+		is T_EXIT if -> i32 N_EXIT else N_RETURN end mknode =n
+		advance
+		atend i32.eqz if set n a expr end
+		n return
+	end
+	N_EXPR mknode =n
+	set n a expr
+	n
+end
+func leaf k:i32 -> ?node
+	k mknode
+	advance
+end
+
+func deletestmt -> ?node
+	local n:?node local save:i32
+	N_DELETE mknode =n
+	advance
+	is T_NAME i32.eqz if unexpected end
+	set n a mkvar
+	is T_LBRACK if
+		advance
+		nogt =save
+		0 =nogt
+		set n b exprlist
+		save =nogt
+		T_RBRACK expect
+	end
+	n
+end
+
+# print args [> >> | dest]. print (a, b) is 2 args, the group is unwrapped
+func printstmt -> ?node
+	local n:?node local g:?node local save:i32
+	is T_PRINT if -> i32 N_PRINT else N_PRINTF end mknode =n
+	advance
+	nogt =save
+	1 =nogt
+	atend is T_GT i32.or is T_APPEND i32.or is T_PIPE i32.or i32.eqz if
+		set n a exprlist
+	end
+	get n a =g
+	g ref.is_null i32.eqz if
+		g struct.get node next ref.is_null get g kind N_GROUP i32.eq i32.and if
+			g struct.get node a struct.get node next ref.is_null i32.eqz if
+				set n a { g struct.get node a }
+			end
+		end
+	end
+	is T_GT is T_APPEND i32.or is T_PIPE i32.or if
+		set n op tok
+		advance
+		set n b concatexpr
+	end
+	save =nogt
+	get n kind N_PRINTF i32.eq get n a ref.is_null i32.and if unexpected end
+	n
+end
+
+# expr, expr..
+func exprlist -> ?node
+	local head:?node local tail:?node local e:?node
+	loop $l
+		expr =e
+		push head tail e
+		is T_COMMA if
+			advance
+			optnl
+			br $l
+		end
+	end
+	head
+end
+
+func isassignop t:i32 -> i32
+	t T_ASSIGN i32.eq t T_ADD_ASSIGN i32.sub 6 i32.lt_u i32.or
+end
+
+# assignment, right to left
+func expr -> ?node
+	local l:?node local n:?node
+	ternary =l
+	tok isassignop l islvalue i32.and if
+		N_ASSIGN mknode =n
+		set n op tok
+		set n a l
+		advance
+		set n b expr
+		n return
+	end
+	l
+end
+
+func ternary -> ?node
+	local c:?node local n:?node
+	orexpr =c
+	is T_QUEST if
+		N_COND mknode =n
+		set n a c
+		advance
+		optnl
+		set n b expr
+		optnl
+		T_COLON expect
+		optnl
+		set n c expr
+		n return
+	end
+	c
+end
+
+func orexpr -> ?node
+	local l:?node
+	andexpr =l
+	loop $l
+		is T_OR if
+			advance
+			optnl
+			N_BINARY T_OR l andexpr mkbin =l
+			br $l
+		end
+	end
+	l
+end
+
+func andexpr -> ?node
+	local l:?node
+	inexpr =l
+	loop $l
+		is T_AND if
+			advance
+			optnl
+			N_BINARY T_AND l inexpr mkbin =l
+			br $l
+		end
+	end
+	l
+end
+
+# subs in array, subs being one expr or a group (a, b)
+func inexpr -> ?node
+	local l:?node local n:?node
+	matchexpr =l
+	loop $l
+		is T_IN if
+			advance
+			is T_NAME i32.eqz if unexpected end
+			N_IN mknode =n
+			set n a { l subsof }
+			set n b mkvar
+			n =l
+			br $l
+		end
+	end
+	l
+end
+func subsof e:?node -> ?node
+	get e kind N_GROUP i32.eq if get e a return end
+	e
+end
+
+func matchexpr -> ?node
+	local l:?node local t:i32
+	relexpr =l
+	loop $l
+		tok =t
+		t T_MATCH i32.eq t T_NOMATCH i32.eq i32.or if
+			advance
+			N_BINARY t l relexpr mkbin =l
+			br $l
+		end
+	end
+	l
+end
+
+# comparisons, & cmd | getline [var]. a < b < c is an error, as comparisons don't chain.
+# What follows cmd | getline x still joins it: cmd | getline x y is (cmd | getline x) y
+func relexpr -> ?node
+	local l:?node local n:?node local t:i32 local cmp:i32
+	concatexpr =l
+	loop $l
+		tok =t
+		t T_LT i32.eq t T_LE i32.eq i32.or t T_NE i32.eq i32.or t T_EQ i32.eq i32.or t T_GE i32.eq i32.or
+		t T_GT i32.eq nogt i32.eqz i32.and i32.or if
+			cmp if unexpected end
+			1 =cmp
+			advance
+			N_BINARY t l concatexpr mkbin =l
+			br $l
+		end
+		t T_PGETLINE i32.eq if
+			N_GETLINE mknode =n
+			set n op T_PIPE
+			set n b l
+			advance
+			is T_NAME is T_DOLLAR i32.or if set n a lvalue end
+			n mulrest addrest concatrest =l
+			br $l
+		end
+	end
+	l
+end
+
+# tokens that can start the right side of a concatenation
+func startsconcat t:i32 -> i32
+	t T_NUMBER i32.eq t T_STRING i32.eq i32.or t T_NAME i32.eq i32.or t T_FUNC_NAME i32.eq i32.or
+	t T_BUILTIN i32.eq i32.or t T_DOLLAR i32.eq i32.or t T_LPAREN i32.eq i32.or
+	t T_INCR i32.eq i32.or t T_DECR i32.eq i32.or
+end
+
+func concatexpr -> ?node
+	additive concatrest
+end
+# the rest of a concatenation, with l already parsed
+func concatrest l:?node -> ?node
+	loop $l
+		tok startsconcat if
+			N_CONCAT 0 l additive mkbin =l
+			br $l
+		end
+	end
+	l
+end
+
+func additive -> ?node
+	mul addrest
+end
+func addrest l:?node -> ?node
+	local t:i32
+	loop $l
+		tok =t
+		t T_ADD i32.eq t T_SUB i32.eq i32.or if
+			advance
+			N_BINARY t l mul mkbin =l
+			br $l
+		end
+	end
+	l
+end
+
+func mul -> ?node
+	unary mulrest
+end
+func mulrest l:?node -> ?node
+	local t:i32
+	loop $l
+		tok =t
+		t T_MUL i32.eq t T_DIV i32.eq i32.or t T_MOD i32.eq i32.or if
+			advance
+			N_BINARY t l unary mkbin =l
+			br $l
+		end
+	end
+	l
+end
+
+func unary -> ?node
+	local n:?node local t:i32
+	tok =t
+	t T_NOT i32.eq t T_SUB i32.eq i32.or t T_ADD i32.eq i32.or if
+		N_UNARY mknode =n
+		set n op t
+		advance
+		set n a unary
+		n return
+	end
+	power
+end
+
+# ^ binds tighter than unary minus on its left, & takes one on its right: -2^-2 is -(2^(-2))
+func power -> ?node
+	local l:?node
+	postfix =l
+	is T_POW if
+		advance
+		N_BINARY T_POW l unary mkbin return
+	end
+	l
+end
+
+func postfix -> ?node
+	local n:?node local e:?node local t:i32
+	tok =t
+	t T_INCR i32.eq t T_DECR i32.eq i32.or if
+		N_PRE mknode =n
+		set n op t
+		advance
+		set n a lvalue
+		n return
+	end
+	primary =e
+	e islvalue if
+		tok =t
+		t T_INCR i32.eq t T_DECR i32.eq i32.or if
+			advance
+			# a 2nd ++ goes on the field: $$a++++ is $($a++)++, as ($$a)++ can't take another
+			is T_INCR is T_DECR i32.or get e kind N_FIELD i32.eq i32.and if
+				get e a islvalue if
+					N_POST mknode =n
+					set n op t
+					set n a { e struct.get node a }
+					set e a n
+					tok =t
+					advance
+				end
+			end
+			N_POST mknode =n
+			set n op t
+			set n a e
+			n return
+		end
+	end
+	e
+end
+
+# name, name[subs] or $expr
+func lvalue -> ?node
+	local n:?node local v:?node local save:i32
+	is T_DOLLAR if
+		N_FIELD mknode =n
+		advance
+		set n a dollarop
+		n return
+	end
+	is T_NAME i32.eqz if unexpected end
+	mkvar =v
+	is T_LBRACK if
+		N_INDEX mknode =n
+		set n a v
+		advance
+		nogt =save
+		0 =nogt
+		set n b exprlist
+		save =nogt
+		T_RBRACK expect
+		n return
+	end
+	v
+end
+
+# what $ applies to: $i++ is ($i)++, $++i is $(++i), $-1 is $(-1)
+func dollarop -> ?node
+	local n:?node local t:i32
+	tok =t
+	t T_INCR i32.eq t T_DECR i32.eq i32.or if
+		N_PRE mknode =n
+		set n op t
+		advance
+		set n a lvalue
+		n return
+	end
+	t T_SUB i32.eq t T_ADD i32.eq i32.or t T_NOT i32.eq i32.or if
+		N_UNARY mknode =n
+		set n op t
+		advance
+		set n a dollarun
+		n return
+	end
+	primary
+end
+# after a sign, $ takes the whole operand: $+i++ is $(+(i++)), not ($+i)++
+func dollarun -> ?node
+	local n:?node local t:i32
+	tok =t
+	t T_SUB i32.eq t T_ADD i32.eq i32.or t T_NOT i32.eq i32.or if
+		N_UNARY mknode =n
+		set n op t
+		advance
+		set n a dollarun
+		n return
+	end
+	postfix
+end
+
+# args after a (, up to & with the )
+func callargs n:?node
+	local save:i32
+	nogt =save
+	0 =nogt
+	optnl
+	is T_RPAREN i32.eqz if set n a exprlist end
+	optnl
+	save =nogt
+	T_RPAREN expect
+end
+
+func primary -> ?node
+	local n:?node local t:i32 local save:i32
+	tok =t
+	t T_NUMBER i32.eq if
+		N_NUM mknode =n
+		set n num toknum
+		set n str tokstr
+		advance
+		n return
+	end
+	t T_STRING i32.eq if
+		N_STR mknode =n
+		set n str tokstr
+		advance
+		n return
+	end
+	t T_DIV i32.eq t T_DIV_ASSIGN i32.eq i32.or if
+		t T_DIV_ASSIGN i32.eq lexregex
+		N_REGEX mknode =n
+		set n str tokstr
+		advance
+		n return
+	end
+	t T_LPAREN i32.eq if
+		N_GROUP mknode =n
+		advance
+		nogt =save
+		0 =nogt
+		set n a exprlist
+		save =nogt
+		T_RPAREN expect
+		n return
+	end
+	t T_DOLLAR i32.eq t T_NAME i32.eq i32.or if lvalue return end
+	t T_FUNC_NAME i32.eq if
+		N_CALL mknode =n
+		set n str tokstr
+		advance
+		T_LPAREN expect
+		n callargs
+		n return
+	end
+	# builtins can go without ( ), length mostly does
+	t T_BUILTIN i32.eq if
+		N_BUILTIN mknode =n
+		set n op tokop
+		advance
+		is T_LPAREN if
+			advance
+			n callargs
+		end
+		n return
+	end
+	# getline [var] [< file]
+	t T_GETLINE i32.eq if
+		N_GETLINE mknode =n
+		advance
+		is T_NAME is T_DOLLAR i32.or if set n a lvalue end
+		is T_LT if
+			set n op T_LT
+			advance
+			set n b primary
+		end
+		n return
+	end
+	unexpected
+	unreachable
+end

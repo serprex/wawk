@@ -1,0 +1,6 @@
+rule wa
+ command = LC_ALL=C awk -f rt/make.awk $in $out
+ depfile = $out.d
+ deps = gcc
+build wawk.wasm: wa rt/main.wa | rt/make.awk
+default wawk.wasm

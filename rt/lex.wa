@@ -1,0 +1,320 @@
+# Lexer. lex0 reads the token at pos & returns its kind. Names, numbers, strings & regexes
+# leave their text in tokstr, numbers their value in toknum, builtins their B_ id in tokop.
+# A / where an operand goes starts a regex: the parser sees T_DIV (or T_DIV_ASSIGN) & calls lexregex
+
+global src mut ?bytes
+global srclen mut i32
+global pos mut i32
+global line mut i32
+global tok mut i32
+global tokline mut i32
+global tokop mut i32
+global tokstr mut ?bytes
+global toknum mut f64
+
+# string builder
+global sb mut ?bytes
+global sblen mut i32
+
+func charat i:i32 -> i32
+	i srclen i32.ge_u if -> i32 -1 else src i array.get_u bytes end
+end
+func peekc -> i32 pos charat end
+
+func slice s:?bytes from:i32 len:i32 -> &bytes
+	local r:&bytes
+	len array.new_default bytes =r
+	r 0 s from len array.copy bytes bytes
+	r
+end
+
+func sbput c:i32
+	local nb:?bytes
+	sblen sb array.len i32.ge_s if
+		sb array.len 2 i32.mul array.new_default bytes =nb
+		nb 0 sb 0 sblen array.copy bytes bytes
+		nb =sb
+	end
+	sb sblen c array.set bytes
+	inc sblen
+end
+func sbtake -> &bytes sb 0 sblen slice end
+
+# index of the word in tab matching src[from..from+len), or -1
+func wordidx tab:?bytes from:i32 len:i32 -> i32
+	local i:i32 local j:i32 local k:i32 local n:i32
+	tab array.len =n
+	block $done
+		loop $w
+			i n i32.ge_s br_if $done
+			i =j
+			block $e
+				loop $s
+					j n i32.ge_s br_if $e
+					tab j array.get_u bytes ' ' i32.eq br_if $e
+					inc j
+					br $s
+				end
+			end
+			j i i32.sub len i32.eq if
+				tab i from len sameas if k return end
+			end
+			j 1 i32.add =i
+			inc k
+			br $w
+		end
+	end
+	-1
+end
+func sameas tab:?bytes at:i32 from:i32 len:i32 -> i32
+	local i:i32
+	loop $l
+		i len i32.lt_s if
+			tab at i i32.add array.get_u bytes src from i i32.add array.get_u bytes i32.ne if 0 return end
+			inc i
+			br $l
+		end
+	end
+	1
+end
+
+func lex0 -> i32
+	local c:i32 local start:i32
+	# blanks, backslash newline & comments
+	loop $l
+		peekc =c
+		c ' ' i32.eq c '\t' i32.eq i32.or c '\r' i32.eq i32.or if
+			inc pos
+			br $l
+		end
+		c '\\' i32.eq if
+			pos 1 i32.add charat '\n' i32.eq if
+				pos 2 i32.add =pos
+				inc line
+				br $l
+			end
+			pos 1 i32.add charat '\r' i32.eq pos 2 i32.add charat '\n' i32.eq i32.and if
+				pos 3 i32.add =pos
+				inc line
+				br $l
+			end
+		end
+		c '#' i32.eq if
+			loop $cmt
+				inc pos
+				peekc =c
+				c '\n' i32.ne c -1 i32.ne i32.and br_if $cmt
+			end
+		end
+	end
+	line =tokline
+	pos =start
+	c -1 i32.eq if T_EOF return end
+	inc pos
+	c '\n' i32.eq if
+		inc line
+		T_NEWLINE return
+	end
+	c isdigit if start lexnum return end
+	c '.' i32.eq peekc isdigit i32.and if start lexnum return end
+	c isalpha if start lexword return end
+	c '"' i32.eq if lexstr return end
+	c lexop
+end
+
+# pos is past the number's first char
+func lexnum start:i32 -> i32
+	src start srclen scannum =pos
+	src start pos start i32.sub slice =tokstr
+	src start pos strtod =toknum
+	T_NUMBER
+end
+
+func lexword start:i32 -> i32
+	local k:i32 local len:i32
+	loop $l peekc isalnum if inc pos br $l end end
+	pos start i32.sub =len
+	src start len slice =tokstr
+	kwtab start len wordidx =k
+	k -1 i32.ne if
+		k NKW i32.eq if T_FUNCTION return end
+		k T_BEGIN i32.add return
+	end
+	bitab start len wordidx =k
+	k -1 i32.ne if
+		k =tokop
+		T_BUILTIN return
+	end
+	# a user function call has no space before its (
+	peekc '(' i32.eq if T_FUNC_NAME return end
+	T_NAME
+end
+
+func lexstr -> i32
+	local c:i32
+	0 =sblen
+	loop $l
+		peekc =c
+		c -1 i32.eq c '\n' i32.eq i32.or if lexfail "newline in string" end
+		inc pos
+		c '"' i32.eq if
+			sbtake =tokstr
+			T_STRING return
+		end
+		c '\\' i32.eq if
+			peekc -1 i32.eq if lexfail "newline in string" end
+			peekc '\n' i32.eq if inc line end
+			src pos srclen escbyte =c
+			escend =pos
+			c 0 i32.ge_s if c sbput end
+			br $l
+		end
+		c sbput
+		br $l
+	end
+	unreachable
+end
+
+# Regex text after its /, up to the closing /. \/ becomes /, other escapes are kept for the regex compiler.
+# A / inside [ ] doesn't end it. haseq when the lexer read /= as one token
+func lexregex haseq:i32
+	local c:i32
+	0 =sblen
+	haseq if '=' sbput end
+	block $done
+		loop $l
+			peekc =c
+			c -1 i32.eq c '\n' i32.eq i32.or if lexfail "newline in regex" end
+			inc pos
+			c '/' i32.eq br_if $done
+			c '\\' i32.eq if
+				peekc =c
+				c -1 i32.eq c '\n' i32.eq i32.or if lexfail "newline in regex" end
+				c '/' i32.ne if '\\' sbput end
+				c sbput
+				inc pos
+				br $l
+			end
+			c sbput
+			c '[' i32.eq if bracket end
+			br $l
+		end
+	end
+	sbtake =tokstr
+end
+
+# rest of a bracket expression, after its [
+func bracket
+	local c:i32
+	peekc '^' i32.eq if '^' sbput inc pos end
+	peekc ']' i32.eq if ']' sbput inc pos end
+	block $done
+		loop $l
+			peekc =c
+			c -1 i32.eq c '\n' i32.eq i32.or if lexfail "newline in regex" end
+			inc pos
+			c sbput
+			c ']' i32.eq br_if $done
+			c '\\' i32.eq if
+				peekc =c
+				c -1 i32.eq c '\n' i32.eq i32.or if lexfail "newline in regex" end
+				c sbput
+				inc pos
+				br $l
+			end
+			# [:class:] holds a ] of its own
+			c '[' i32.eq peekc ':' i32.eq i32.and if
+				':' sbput
+				inc pos
+				loop $cls
+					peekc =c
+					c -1 i32.eq c '\n' i32.eq i32.or if lexfail "newline in regex" end
+					inc pos
+					c sbput
+					c ':' i32.eq peekc ']' i32.eq i32.and if
+						']' sbput
+						inc pos
+					else
+						br $cls
+					end
+				end
+			end
+			br $l
+		end
+	end
+end
+
+macro op1 ch k { c @ch i32.eq if @k return end }
+macro op2 ch ch2 k { c @ch i32.eq d @ch2 i32.eq i32.and if inc pos @k return end }
+
+# operators, pos past c
+func lexop c:i32 -> i32
+	local d:i32 local j:i32 local k:i32
+	peekc =d
+	op1 '{' T_LBRACE
+	op1 '}' T_RBRACE
+	op1 '(' T_LPAREN
+	op1 ')' T_RPAREN
+	op1 '[' T_LBRACK
+	op1 ']' T_RBRACK
+	op1 ';' T_SEMI
+	op1 ',' T_COMMA
+	op1 '?' T_QUEST
+	op1 ':' T_COLON
+	op1 '~' T_MATCH
+	op1 '$' T_DOLLAR
+	op2 '+' '+' T_INCR
+	op2 '+' '=' T_ADD_ASSIGN
+	op1 '+' T_ADD
+	op2 '-' '-' T_DECR
+	op2 '-' '=' T_SUB_ASSIGN
+	op1 '-' T_SUB
+	# ** & **= are ^ & ^=
+	c '*' i32.eq d '*' i32.eq i32.and if
+		inc pos
+		peekc '=' i32.eq if
+			inc pos
+			T_POW_ASSIGN return
+		end
+		T_POW return
+	end
+	op2 '*' '=' T_MUL_ASSIGN
+	op1 '*' T_MUL
+	op2 '/' '=' T_DIV_ASSIGN
+	op1 '/' T_DIV
+	op2 '%' '=' T_MOD_ASSIGN
+	op1 '%' T_MOD
+	op2 '^' '=' T_POW_ASSIGN
+	op1 '^' T_POW
+	op2 '!' '=' T_NE
+	op2 '!' '~' T_NOMATCH
+	op1 '!' T_NOT
+	op2 '>' '=' T_GE
+	op2 '>' '>' T_APPEND
+	op1 '>' T_GT
+	op2 '<' '=' T_LE
+	op1 '<' T_LT
+	op2 '=' '=' T_EQ
+	op1 '=' T_ASSIGN
+	op2 '&' '&' T_AND
+	op2 '|' '|' T_OR
+	# | getline is one token, so the parser can give it the precedence it has
+	c '|' i32.eq if
+		pos =j
+		loop $l
+			j charat ' ' i32.eq j charat '\t' i32.eq i32.or if
+				inc j
+				br $l
+			end
+		end
+		j =k
+		loop $l k charat isalnum if inc k br $l end end
+		kwtab j k j i32.sub wordidx T_GETLINE T_BEGIN i32.sub i32.eq if
+			k =pos
+			T_PGETLINE return
+		end
+		T_PIPE return
+	end
+	lexfail "unexpected character"
+	unreachable
+end

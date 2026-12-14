@@ -1,0 +1,2 @@
+(begin (block ((expr (assign = (var s) (str "tab\tq\"A/"))) (expr (assign = (var n) (concat (binary + (binary + (binary + (num 1.5e3) (num .25)) (num 007)) (num 1)) (var e)))) (expr (assign = (var x) (binary ^ (var a) (num 2)))) (expr (assign ^= (var x) (num 2))))))
+(end (block ((print _ ((str "continued")) _))))
