@@ -5,11 +5,11 @@
 
 func dump
 	local n:?node
-	prog struct.get node a =n
+	prog.a =n
 	while n nonnull do
 		n dumpnode
 		'\n' putc
-		get n next =n
+		n.next =n
 	end
 	flush
 end
@@ -21,7 +21,7 @@ func dumpnode n:?node
 		return
 	end
 	'(' putc
-	nodetab get n kind wordat =i
+	nodetab n.kind wordat =i
 	loop $l
 		nodetab i array.get_u bytes =c
 		c ':' i32.ne if
@@ -49,7 +49,7 @@ func dumplist n:?node
 	'(' putc
 	while n nonnull do
 		n dumpnode
-		get n next =n
+		n.next =n
 		n nonnull if ' ' putc end
 	end
 	')' putc
@@ -58,24 +58,24 @@ end
 func dumpfield c:i32 n:?node
 	switch c
 	case 'o'
-		get n op if toknames get n op putword else '_' putc end
+		n.op if toknames n.op putword else '_' putc end
 		return
 	case 'f'
-		bitab get n op putword
+		bitab n.op putword
 		return
 	case 's'
-		get n str putquoted
+		n.str putquoted
 		return
 	case 'S'
-		get n str puts
+		n.str puts
 		return
-	case 'a' get n a dumpnode return
-	case 'b' get n b dumpnode return
-	case 'c' get n c dumpnode return
-	case 'd' get n d dumpnode return
-	case 'A' get n a dumplist return
-	case 'B' get n b dumplist return
-	case 'C' get n c dumplist return
+	case 'a' n.a dumpnode return
+	case 'b' n.b dumpnode return
+	case 'c' n.c dumpnode return
+	case 'd' n.d dumpnode return
+	case 'A' n.a dumplist return
+	case 'B' n.b dumplist return
+	case 'C' n.c dumplist return
 	end
 	unreachable
 end

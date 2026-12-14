@@ -44,7 +44,7 @@ func init
 	ref.null bytes F_OUT 1 mkout =sout
 	ref.null bytes F_OUT 2 mkout =serr
 	sout =cur
-	sout struct.get strm buf =out
+	sout.buf =out
 	1 =outfd
 	64 array.new_default bytes =sb
 	256 array.new_default bytes =fb
@@ -65,9 +65,8 @@ func parse len:i32 -> i32
 	local i:i32
 	len array.new_default bytes =src
 	len =srclen
-	while i len i32.lt_s do
+	for i len do
 		src i i i32.load8_u array.set bytes
-		inc i
 	end
 	0 =pos
 	1 =line

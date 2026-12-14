@@ -15,7 +15,7 @@ func optnl
 	while is T_NEWLINE do advance end
 end
 func skipterms
-	while is T_NEWLINE is T_SEMI i32.or do advance end
+	while oneof tok { T_NEWLINE T_SEMI } do advance end
 end
 
 func mknode k:i32 -> &node
@@ -44,8 +44,8 @@ end
 func islvalue e:?node -> i32
 	local k:i32
 	e ref.is_null if 0 return end
-	get e kind =k
-	k N_VAR i32.eq k N_INDEX i32.eq i32.or k N_FIELD i32.eq i32.or
+	e.kind =k
+	oneof k { N_VAR N_INDEX N_FIELD }
 end
 
 # program: items split by newlines & ;
@@ -70,8 +70,8 @@ end
 func item -> ?node
 	local n:?node p:?node
 	is T_FUNCTION if funcdef return end
-	is T_BEGIN is T_END i32.or if
-		is T_BEGIN if -> i32 N_BEGIN else N_END end mknode =n
+	oneof tok { T_BEGIN T_END } if
+		N_BEGIN N_END is T_BEGIN select mknode =n
 		advance
 		is T_LBRACE i32.eqz if unexpected end
 		set n a blockstmt
@@ -102,7 +102,7 @@ end
 func funcdef -> ?node
 	local n:?node head:?node tail:?node p:?node
 	advance
-	is T_NAME is T_FUNC_NAME i32.or i32.eqz if unexpected end
+	oneof tok { T_NAME T_FUNC_NAME } i32.eqz if unexpected end
 	N_FUNC mknode =n
 	set n str tokstr
 	advance
@@ -174,11 +174,11 @@ end
 
 # a simple statement ends with ; or a newline, or before } or the end
 func atend -> i32
-	is T_SEMI is T_NEWLINE i32.or is T_RBRACE i32.or is T_EOF i32.or
+	oneof tok { T_SEMI T_NEWLINE T_RBRACE T_EOF }
 end
 func endsimple
-	is T_SEMI is T_NEWLINE i32.or if advance return end
-	is T_RBRACE is T_EOF i32.or if return end
+	oneof tok { T_SEMI T_NEWLINE } if advance return end
+	oneof tok { T_RBRACE T_EOF } if return end
 	unexpected
 end
 
@@ -237,8 +237,8 @@ func forstmt -> ?node
 	is T_RPAREN if
 		first isforin i32.eqz if unexpected end
 		N_FORIN mknode =n
-		set n a { first struct.get node a }
-		set n b { first struct.get node b }
+		set n a { first.a }
+		set n b { first.b }
 		advance
 		optnl
 		set n c stmt
@@ -259,26 +259,26 @@ func forstmt -> ?node
 end
 # init & step of a for are simple statements, so print & delete can go there too
 func forpart -> ?node
-	is T_PRINT is T_PRINTF i32.or is T_DELETE i32.or if simple return end
+	oneof tok { T_PRINT T_PRINTF T_DELETE } if simple return end
 	expr
 end
 func isforin e:?node -> i32
 	e ref.is_null if 0 return end
-	get e kind N_IN i32.ne if 0 return end
-	e struct.get node a struct.get node kind N_VAR i32.eq
-	e struct.get node a struct.get node next ref.is_null i32.and
+	e.kind N_IN i32.ne if 0 return end
+	e.a.kind N_VAR i32.eq
+	e.a.next ref.is_null i32.and
 end
 
 func simple -> ?node
 	local n:?node
-	is T_PRINT is T_PRINTF i32.or if printstmt return end
+	oneof tok { T_PRINT T_PRINTF } if printstmt return end
 	is T_DELETE if deletestmt return end
 	is T_BREAK if N_BREAK leaf return end
 	is T_CONTINUE if N_CONTINUE leaf return end
 	is T_NEXT if N_NEXT leaf return end
 	is T_NEXTFILE if N_NEXTFILE leaf return end
-	is T_EXIT is T_RETURN i32.or if
-		is T_EXIT if -> i32 N_EXIT else N_RETURN end mknode =n
+	oneof tok { T_EXIT T_RETURN } if
+		N_EXIT N_RETURN is T_EXIT select mknode =n
 		advance
 		atend i32.eqz if set n a expr end
 		n return
@@ -312,28 +312,28 @@ end
 # print args [> >> | dest]. print (a, b) is 2 args, the group is unwrapped
 func printstmt -> ?node
 	local n:?node g:?node save:i32
-	is T_PRINT if -> i32 N_PRINT else N_PRINTF end mknode =n
+	N_PRINT N_PRINTF is T_PRINT select mknode =n
 	advance
 	nogt =save
 	1 =nogt
 	atend is T_GT i32.or is T_APPEND i32.or is T_PIPE i32.or i32.eqz if
 		set n a exprlist
 	end
-	get n a =g
+	n.a =g
 	g nonnull if
-		g struct.get node next ref.is_null get g kind N_GROUP i32.eq i32.and if
-			g struct.get node a struct.get node next nonnull if
-				set n a { g struct.get node a }
+		g.next ref.is_null g.kind N_GROUP i32.eq i32.and if
+			g.a.next nonnull if
+				set n a { g.a }
 			end
 		end
 	end
-	is T_GT is T_APPEND i32.or is T_PIPE i32.or if
+	oneof tok { T_GT T_APPEND T_PIPE } if
 		set n op tok
 		advance
 		set n b concatexpr
 	end
 	save =nogt
-	get n kind N_PRINTF i32.eq get n a ref.is_null i32.and if unexpected end
+	n.kind N_PRINTF i32.eq n.a ref.is_null i32.and if unexpected end
 	n
 end
 
@@ -426,7 +426,7 @@ func inexpr -> ?node
 	l
 end
 func subsof e:?node -> ?node
-	get e kind N_GROUP i32.eq if get e a return end
+	e.kind N_GROUP i32.eq if e.a return end
 	e
 end
 
@@ -435,7 +435,7 @@ func matchexpr -> ?node
 	relexpr =l
 	loop $l
 		tok =t
-		t T_MATCH i32.eq t T_NOMATCH i32.eq i32.or if
+		oneof t { T_MATCH T_NOMATCH } if
 			advance
 			N_BINARY t l relexpr mkbin =l
 			br $l
@@ -451,7 +451,7 @@ func relexpr -> ?node
 	concatexpr =l
 	loop $l
 		tok =t
-		t T_LT i32.eq t T_LE i32.eq i32.or t T_NE i32.eq i32.or t T_EQ i32.eq i32.or t T_GE i32.eq i32.or
+		oneof t { T_LT T_LE T_NE T_EQ T_GE }
 		t T_GT i32.eq nogt i32.eqz i32.and i32.or if
 			cmp if unexpected end
 			1 =cmp
@@ -464,7 +464,7 @@ func relexpr -> ?node
 			set n op T_PIPE
 			set n b l
 			advance
-			is T_NAME is T_DOLLAR i32.or if set n a lvalue end
+			oneof tok { T_NAME T_DOLLAR } if set n a lvalue end
 			n mulrest addrest concatrest =l
 			br $l
 		end
@@ -475,9 +475,7 @@ end
 # tokens that can start the right side of a concatenation. ! can, as in $1 !$2 (POSIX grammar);
 # - & + can't, as there they're subtraction & addition
 func startsconcat t:i32 -> i32
-	t T_NUMBER i32.eq t T_STRING i32.eq i32.or t T_NAME i32.eq i32.or t T_FUNC_NAME i32.eq i32.or
-	t T_BUILTIN i32.eq i32.or t T_DOLLAR i32.eq i32.or t T_LPAREN i32.eq i32.or
-	t T_INCR i32.eq i32.or t T_DECR i32.eq i32.or t T_NOT i32.eq i32.or
+	oneof t { T_NUMBER T_STRING T_NAME T_FUNC_NAME T_BUILTIN T_DOLLAR T_LPAREN T_INCR T_DECR T_NOT }
 end
 
 func concatexpr -> ?node
@@ -498,7 +496,7 @@ func addrest l:?node -> ?node
 	local t:i32
 	loop $l
 		tok =t
-		t T_ADD i32.eq t T_SUB i32.eq i32.or if
+		oneof t { T_ADD T_SUB } if
 			advance
 			N_BINARY t l mul mkbin =l
 			br $l
@@ -514,7 +512,7 @@ func mulrest l:?node -> ?node
 	local t:i32
 	loop $l
 		tok =t
-		t T_MUL i32.eq t T_DIV i32.eq i32.or t T_MOD i32.eq i32.or if
+		oneof t { T_MUL T_DIV T_MOD } if
 			advance
 			N_BINARY t l unary mkbin =l
 			br $l
@@ -526,7 +524,7 @@ end
 func unary -> ?node
 	local n:?node t:i32
 	tok =t
-	t T_NOT i32.eq t T_SUB i32.eq i32.or t T_ADD i32.eq i32.or if
+	oneof t { T_NOT T_SUB T_ADD } if
 		N_UNARY mknode =n
 		set n op t
 		advance
@@ -550,7 +548,7 @@ end
 func postfix -> ?node
 	local n:?node e:?node t:i32
 	tok =t
-	t T_INCR i32.eq t T_DECR i32.eq i32.or if
+	oneof t { T_INCR T_DECR } if
 		N_PRE mknode =n
 		set n op t
 		advance
@@ -560,14 +558,14 @@ func postfix -> ?node
 	primary =e
 	e islvalue if
 		tok =t
-		t T_INCR i32.eq t T_DECR i32.eq i32.or if
+		oneof t { T_INCR T_DECR } if
 			advance
 			# a 2nd ++ goes on the field: $$a++++ is $($a++)++, as ($$a)++ can't take another
-			is T_INCR is T_DECR i32.or get e kind N_FIELD i32.eq i32.and if
-				get e a islvalue if
+			oneof tok { T_INCR T_DECR } e.kind N_FIELD i32.eq i32.and if
+				e.a islvalue if
 					N_POST mknode =n
 					set n op t
-					set n a { e struct.get node a }
+					set n a { e.a }
 					set e a n
 					tok =t
 					advance
@@ -611,14 +609,14 @@ end
 func dollarop -> ?node
 	local n:?node t:i32
 	tok =t
-	t T_INCR i32.eq t T_DECR i32.eq i32.or if
+	oneof t { T_INCR T_DECR } if
 		N_PRE mknode =n
 		set n op t
 		advance
 		set n a lvalue
 		n return
 	end
-	t T_SUB i32.eq t T_ADD i32.eq i32.or t T_NOT i32.eq i32.or if
+	oneof t { T_SUB T_ADD T_NOT } if
 		N_UNARY mknode =n
 		set n op t
 		advance
@@ -631,7 +629,7 @@ end
 func dollarun -> ?node
 	local n:?node t:i32
 	tok =t
-	t T_SUB i32.eq t T_ADD i32.eq i32.or t T_NOT i32.eq i32.or if
+	oneof t { T_SUB T_ADD T_NOT } if
 		N_UNARY mknode =n
 		set n op t
 		advance
@@ -705,7 +703,7 @@ func primary -> ?node
 	case T_GETLINE
 		N_GETLINE mknode =n
 		advance
-		is T_NAME is T_DOLLAR i32.or if set n a lvalue end
+		oneof tok { T_NAME T_DOLLAR } if set n a lvalue end
 		is T_LT if
 			set n op T_LT
 			advance

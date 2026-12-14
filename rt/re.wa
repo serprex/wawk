@@ -71,7 +71,7 @@ func rxcat -> ?node
 	local l:?node r:?node c:i32
 	loop $l
 		rxpeek =c
-		c -1 i32.eq c '|' i32.eq i32.or if l return end
+		oneof c { -1 '|' } if l return end
 		c ')' i32.eq rxdepth 0 i32.gt_s i32.and if l return end
 		rxrep =r
 		l ref.is_null if
@@ -201,7 +201,7 @@ func rxbchar -> i32
 	inc rxi
 	c '[' i32.eq if
 		rxpeek =e
-		e '.' i32.eq e '=' i32.eq i32.or if
+		oneof e { '.' '=' } if
 			rxs rxi 2 i32.add rxn byteat e i32.eq rxs rxi 3 i32.add rxn byteat ']' i32.eq i32.and if
 				rxs rxi 1 i32.add array.get_u bytes =c
 				rxi 4 i32.add =rxi
@@ -229,7 +229,7 @@ func isclass k:i32 c:i32 -> i32
 	case 3 up return
 	case 4 lo return
 	case 5 c ' ' i32.eq c 9 i32.sub 5 i32.lt_u i32.or return
-	case 6 c ' ' i32.eq c 9 i32.eq i32.or return
+	case 6 oneof c { ' ' 9 } return
 	case 7 c 33 i32.sub 94 i32.lt_u up lo i32.or dg i32.or i32.eqz i32.and return
 	case 8 c 32 i32.sub 95 i32.lt_u return
 	case 9 c 33 i32.sub 94 i32.lt_u return
@@ -254,9 +254,8 @@ func rxclass at:i32
 	strlit bytes "alpha digit alnum upper lower space blank punct print graph cntrl xdigit"
 	rxs rxi 2 i32.add i rxi i32.sub 2 i32.sub slice findword =k
 	k 0 i32.lt_s if rxfail "unknown character class" end
-	while c 256 i32.lt_s do
+	for c 256 do
 		k c isclass if at c rsetbit end
-		inc c
 	end
 	i 2 i32.add =rxi
 end
@@ -268,9 +267,8 @@ func rxbracket -> ?node
 	inc nsets
 	k 32 i32.mul =at
 	nsets 32 i32.mul rsets array.len i32.gt_s if rsets at grow =rsets end
-	while i 32 i32.lt_s do
+	for i 32 do
 		rsets at i i32.add 0 array.set bytes
-		inc i
 	end
 	rxpeek '^' i32.eq if
 		inc rxi
@@ -284,9 +282,8 @@ func rxbracket -> ?node
 			inc rxi
 			neg if
 				0 =i
-				while i 32 i32.lt_s do
+				for i 32 do
 					rsets at i i32.add rsets at i i32.add array.get_u bytes -1 i32.xor array.set bytes
-					inc i
 				end
 			end
 			RX_SET k rxleaf return
@@ -356,45 +353,43 @@ end
 func rxgen n:?node
 	local k:i32 s:i32 j:i32 i:i32 top:i32
 	n ref.is_null if return end
-	get n kind =k
+	n.kind =k
 	switch k
-	case RX_CHAR I_CHAR get n op 0 rxemit drop return
+	case RX_CHAR I_CHAR n.op 0 rxemit drop return
 	case RX_ANY I_ANY 0 0 rxemit drop return
-	case RX_SET I_SET get n op 0 rxemit drop return
+	case RX_SET I_SET n.op 0 rxemit drop return
 	case RX_BOL I_BOL 0 0 rxemit drop return
 	case RX_EOL I_EOL 0 0 rxemit drop return
 	case RX_CAT
-		get n a rxgen
-		get n b rxgen
+		n.a rxgen
+		n.b rxgen
 		return
 	case RX_ALT
 		I_SPLIT rpn 1 i32.add 0 rxemit =s
-		get n a rxgen
+		n.a rxgen
 		I_JMP 0 0 rxemit =j
 		s 2 rpn rxfix
-		get n b rxgen
+		n.b rxgen
 		j 1 rpn rxfix
 		return
-	case RX_STAR get n a rxstar return
-	case RX_QUEST get n a rxquest return
+	case RX_STAR n.a rxstar return
+	case RX_QUEST n.a rxquest return
 	case RX_PLUS
 		rpn =top
-		get n a rxgen
+		n.a rxgen
 		I_SPLIT top rpn 1 i32.add rxemit drop
 		return
 	end
 	# REP: the least count of copies, then more as a* or as many a?
-	while i get n op i32.lt_s do
-		get n a rxgen
-		inc i
+	for i n.op do
+		n.a rxgen
 	end
-	get n line 0 i32.lt_s if
-		get n a rxstar
+	n.line 0 i32.lt_s if
+		n.a rxstar
 		return
 	end
-	while i get n line i32.lt_s do
-		get n a rxquest
-		inc i
+	for i n.line do
+		n.a rxquest
 	end
 end
 
@@ -461,7 +456,7 @@ end
 # Follows SPLIT, JMP & anchors to the instructions that read a byte, & notes matches
 func rxadd r:&rx pc:i32 st:i32 at:i32 len:i32
 	local sp:i32 p:&ints op:i32 k:i32
-	r struct.get rx p =p
+	r.p =p
 	stk 0 pc array.set ints
 	1 =sp
 	while $l sp do
@@ -515,8 +510,8 @@ func rxexec r:&rx s:&bytes from:i32 -> i32 r s from s array.len 0 rxexecn end
 # The DFA does it, or the VM when the DFA fills up too often
 func rxexecn r:&rx s:&bytes from:i32 len:i32 bol:i32 -> i32
 	local d:?dfa m:i32
-	r struct.get rx n rxwork
-	mbool if -> ?dfa r struct.get rx bd else r struct.get rx pd end =d
+	r.n rxwork
+	r.bd r.pd mbool select.t ?dfa =d
 	d ref.is_null if
 		r mbool dnew =d
 		mbool if r d struct.set rx bd else r d struct.set rx pd end
@@ -532,8 +527,8 @@ end
 func rxvm r:&rx s:&bytes from:i32 len:i32 bol:i32 -> i32
 	local pos:i32 i:i32 nc:i32 pc:i32 st:i32 op:i32 c:i32
 	local p:&ints sets:&bytes x:i32 ok:i32 t:?ints op0:i32
-	r struct.get rx p =p
-	r struct.get rx sets =sets
+	r.p =p
+	r.sets =sets
 	p 0 array.get ints =op0
 	bol =rxbol
 	0 =mfound
@@ -577,7 +572,7 @@ func rxvm r:&rx s:&bytes from:i32 len:i32 bol:i32 -> i32
 			npc =lp
 			nst =ls
 			0 =i
-			while i nc i32.lt_s do
+			for i nc do
 				cst i array.get ints =st
 				# threads that started after a match found can't give the leftmost one
 				mfound st mstart i32.gt_s i32.and i32.eqz if
@@ -591,7 +586,6 @@ func rxvm r:&rx s:&bytes from:i32 len:i32 bol:i32 -> i32
 					end
 					ok if r pc 1 i32.add st pos 1 i32.add len rxadd end
 				end
-				inc i
 			end
 			cpc =t
 			npc =cpc
@@ -653,12 +647,12 @@ func dnew r:&rx merge:i32 -> &dfa
 	256 array.new_default bytes =cls
 	256 array.new_default ints =cnt
 	512 array.new_default ints =m
-	r struct.get rx p =p
-	r struct.get rx sets =sets
+	r.p =p
+	r.sets =sets
 	cnt 0 256 array.set ints
 	1 =nc
 	# a byte read by a CHAR gets a class of its own
-	while i r struct.get rx n i32.lt_s do
+	for i r.n do
 		p i 3 i32.mul array.get ints I_CHAR i32.eq if
 			p i 3 i32.mul 1 i32.add array.get ints =b
 			cls b array.get_u bytes =k
@@ -669,16 +663,15 @@ func dnew r:&rx merge:i32 -> &dfa
 				inc nc
 			end
 		end
-		inc i
 	end
 	# a set splits each class in two, the bytes in it & the rest
 	sets array.len 5 i32.shr_u =ns
 	0 =i
-	while i ns i32.lt_s do
+	for i ns do
 		m 0 -1 nc 2 i32.mul array.fill ints
 		0 =k
 		0 =b
-		while b 256 i32.lt_s do
+		for b 256 do
 			cls b array.get_u bytes 2 i32.mul
 			sets i 5 i32.shl b 3 i32.shr_u i32.add array.get_u bytes b 7 i32.and i32.shr_u 1 i32.and i32.add =x
 			m x array.get ints 0 i32.lt_s if
@@ -686,10 +679,8 @@ func dnew r:&rx merge:i32 -> &dfa
 				inc k
 			end
 			cls b m x array.get ints array.set bytes
-			inc b
 		end
 		k =nc
-		inc i
 	end
 	nc array.new_default ints =rep
 	255 =b
@@ -711,8 +702,8 @@ func dreset d:&dfa
 	d 0 struct.set dfa pn
 	d -1 struct.set dfa i0
 	d -1 struct.set dfa i1
-	d struct.get dfa ht 0 0 d struct.get dfa ht array.len array.fill ints
-	d d struct.get dfa resets 1 i32.add struct.set dfa resets
+	d.ht 0 0 d.ht array.len array.fill ints
+	d d.resets 1 i32.add struct.set dfa resets
 end
 
 # adds to dk the instructions thread pc gets to without reading a byte, marking them by mgen.
@@ -764,7 +755,7 @@ end
 func dgroup at:i32 -> i32
 	local i:i32 j:i32 x:i32
 	at 2 i32.add =i
-	while i dkn i32.lt_s do
+	for i dkn do
 		dk i array.get ints =x
 		i =j
 		loop $l
@@ -777,7 +768,6 @@ func dgroup at:i32 -> i32
 			end
 		end
 		dk j x array.set ints
-		inc i
 	end
 	dk at dkn at i32.sub 1 i32.sub array.set ints
 	dhit dkn at 1 i32.add i32.gt_s i32.or if 1 return end
@@ -790,9 +780,8 @@ func dhash a:?ints o:i32 n:i32 -> i32
 	local h:i32 e:i32
 	-2128831035 =h
 	o n i32.add =e
-	while o e i32.lt_s do
+	for o e do
 		h a o array.get ints i32.xor 16777619 i32.mul =h
-		inc o
 	end
 	h h 15 i32.shr_u i32.xor
 end
@@ -800,9 +789,9 @@ end
 # the state whose key is in dk, of ng groups, added if it's new. -1 if d is full: it's emptied then
 func dintern d:&dfa ng:i32 -> i32
 	local ht:&ints m:i32 i:i32 s:i32 o:i32 j:i32 keys:&ints koff:&ints ncol:i32 ns:i32 nh:&ints
-	d struct.get dfa ht =ht
-	d struct.get dfa keys =keys
-	d struct.get dfa koff =koff
+	d.ht =ht
+	d.keys =keys
+	d.koff =koff
 	ht array.len 1 i32.sub =m
 	dk 0 dkn dhash m i32.and =i
 	block $new
@@ -828,8 +817,8 @@ func dintern d:&dfa ng:i32 -> i32
 			br $l
 		end
 	end
-	d struct.get dfa ns =ns
-	d struct.get dfa ncol =ncol
+	d.ns =ns
+	d.ncol =ncol
 	ns DMAX i32.ge_s ns 1 i32.add ncol i32.mul 2097152 i32.gt_s i32.or if
 		d dreset
 		-1 return
@@ -844,18 +833,18 @@ func dintern d:&dfa ng:i32 -> i32
 	d keys struct.set dfa keys
 	keys o dk 0 dkn array.copy ints ints
 	koff ns o dkn i32.add array.set ints
-	d d struct.get dfa info ns growi struct.set dfa info
-	d struct.get dfa info s dk 0 array.get ints ng 8 i32.shl i32.or array.set ints
-	d d struct.get dfa tr ns ncol i32.mul growi struct.set dfa tr
-	d d struct.get dfa act ns ncol i32.mul growi struct.set dfa act
-	d struct.get dfa tr s ncol i32.mul -1 ncol array.fill ints
+	d d.info ns growi struct.set dfa info
+	d.info s dk 0 array.get ints ng 8 i32.shl i32.or array.set ints
+	d d.tr ns ncol i32.mul growi struct.set dfa tr
+	d d.act ns ncol i32.mul growi struct.set dfa act
+	d.tr s ncol i32.mul -1 ncol array.fill ints
 	ht i ns array.set ints
 	# kept at most half full
 	ns 2 i32.mul ht array.len i32.gt_s if
 		ht array.len 2 i32.mul array.new_default ints =nh
 		nh array.len 1 i32.sub =m
 		0 =s
-		while s ns i32.lt_s do
+		for s ns do
 			koff s array.get ints =o
 			keys o koff s 1 i32.add array.get ints o i32.sub dhash m i32.and =i
 			loop $p
@@ -865,7 +854,6 @@ func dintern d:&dfa ng:i32 -> i32
 				end
 			end
 			nh i s 1 i32.add array.set ints
-			inc s
 		end
 		d nh struct.set dfa ht
 	end
@@ -876,13 +864,13 @@ end
 func dstep r:&rx d:&dfa s:i32 k:i32 -> i32
 	local p:&ints sets:&bytes keys:&ints o:i32 e:i32 ge:i32 fl:i32 gi:i32 pc:i32 op:i32 x:i32 b:i32
 	local eol:i32 v:i32 at:i32 ng:i32 t:i32 i:i32 j:i32 n:i32 pool:&ints
-	r struct.get rx p =p
-	r struct.get rx sets =sets
-	k d struct.get dfa ncol 1 i32.sub i32.eq =eol
-	eol i32.eqz if d struct.get dfa rep k array.get ints =b end
-	d struct.get dfa keys =keys
-	d struct.get dfa koff s array.get ints =o
-	d struct.get dfa koff s 1 i32.add array.get ints =e
+	r.p =p
+	r.sets =sets
+	k d.ncol 1 i32.sub i32.eq =eol
+	eol i32.eqz if d.rep k array.get ints =b end
+	d.keys =keys
+	d.koff s array.get ints =o
+	d.koff s 1 i32.add array.get ints =e
 	keys o array.get ints DF_MATCHED i32.and =fl
 	inc o
 	inc mgen
@@ -936,7 +924,7 @@ func dstep r:&rx d:&dfa s:i32 k:i32 -> i32
 			dhit if fl DF_HIT DF_MATCHED i32.or i32.or =fl end
 		end
 	end
-	d struct.get dfa merge if
+	d.merge if
 		# one group of all the instructions
 		2 =j
 		1 =i
@@ -966,7 +954,7 @@ func dstep r:&rx d:&dfa s:i32 k:i32 -> i32
 	dk 0 fl array.set ints
 	d ng dintern =t
 	t 0 i32.lt_s if -1 return end
-	s d struct.get dfa ncol i32.mul k i32.add =i
+	s d.ncol i32.mul k i32.add =i
 	# whether the groups that live are the first dsn
 	0 =j
 	block $moved
@@ -977,18 +965,18 @@ func dstep r:&rx d:&dfa s:i32 k:i32 -> i32
 				br $l
 			end
 		end
-		d struct.get dfa tr i t array.set ints
+		d.tr i t array.set ints
 		t return
 	end
-	d struct.get dfa pool d struct.get dfa pn dsn i32.add 1 i32.add growi =pool
+	d.pool d.pn dsn i32.add 1 i32.add growi =pool
 	d pool struct.set dfa pool
-	d struct.get dfa pn =at
+	d.pn =at
 	pool at dsn array.set ints
 	pool at 1 i32.add dsv 0 dsn array.copy ints ints
 	d at dsn i32.add 1 i32.add struct.set dfa pn
-	d struct.get dfa act i at array.set ints
+	d.act i at array.set ints
 	-2 t i32.sub =t
-	d struct.get dfa tr i t array.set ints
+	d.tr i t array.set ints
 	t
 end
 
@@ -996,14 +984,14 @@ end
 func dinit r:&rx d:&dfa bol:i32 eol:i32 -> i32
 	local t:i32 fl:i32 ng:i32
 	eol i32.eqz if
-		bol if -> i32 d struct.get dfa i1 else d struct.get dfa i0 end =t
+		d.i1 d.i0 bol select =t
 		t 0 i32.ge_s if t return end
 	end
 	inc mgen
 	0 =dhit
 	1 =dkn
 	inc dkn
-	r struct.get rx p 0 bol eol dclose
+	r.p 0 bol eol dclose
 	1 dgroup if
 		1 =ng
 		DF_FRESH =fl
@@ -1030,14 +1018,14 @@ func dexec r:&rx d:&dfa s:&bytes from:i32 len:i32 bol:i32 -> i32
 	# when the regex starts with a plain byte, the state with only a thread starting here stays
 	# so until that byte, so it can be skipped to
 	-1 =lead
-	r struct.get rx p 0 array.get ints I_CHAR i32.eq if r struct.get rx p 1 array.get ints =lead end
-	d struct.get dfa i0 =z
+	r.p 0 array.get ints I_CHAR i32.eq if r.p 1 array.get ints =lead end
+	d.i0 =z
 	from =pos
 	from len i32.eq =fin
-	d struct.get dfa tr =tr
-	d struct.get dfa info =info
-	d struct.get dfa cls =cls
-	d struct.get dfa ncol =ncol
+	d.tr =tr
+	d.info =info
+	d.cls =cls
+	d.ncol =ncol
 	block $done
 		loop $l
 			info st array.get ints =inf
@@ -1074,17 +1062,16 @@ func dexec r:&rx d:&dfa s:&bytes from:i32 len:i32 bol:i32 -> i32
 			t -1 i32.eq if
 				r d st k dstep =t
 				t -1 i32.eq if -1 return end
-				d struct.get dfa tr =tr
-				d struct.get dfa info =info
+				d.tr =tr
+				d.info =info
 			end
 			t -1 i32.lt_s if
-				d struct.get dfa act i array.get ints =a
-				d struct.get dfa pool =pool
+				d.act i array.get ints =a
+				d.pool =pool
 				pool a array.get ints =m
 				0 =j
-				while j m i32.lt_s do
+				for j m do
 					starts j starts pool a 1 i32.add j i32.add array.get ints array.get ints array.set ints
-					inc j
 				end
 				-2 t i32.sub =t
 			end
@@ -1099,23 +1086,21 @@ end
 # builds the first states of the DFA a literal regex will use, with want set for ~
 func rxpre r:&rx want:i32
 	local d:&dfa s:i32 k:i32 ncol:i32
-	want if -> ?dfa r struct.get rx bd else r struct.get rx pd end nonnull if return end
-	r struct.get rx n rxwork
+	r.bd r.pd want select.t ?dfa nonnull if return end
+	r.n rxwork
 	r want dnew =d
 	want if r d struct.set rx bd else r d struct.set rx pd end
 	r d 0 0 dinit drop
 	r d 1 0 dinit drop
-	d struct.get dfa ncol =ncol
-	while s d struct.get dfa ns i32.lt_s do
+	d.ncol =ncol
+	for s d.ns do
 		0 =k
-		while k ncol i32.lt_s do
-			d struct.get dfa ns DEAGER i32.ge_s if return end
-			d struct.get dfa tr s ncol i32.mul k i32.add array.get ints -1 i32.eq if
+		for k ncol do
+			d.ns DEAGER i32.ge_s if return end
+			d.tr s ncol i32.mul k i32.add array.get ints -1 i32.eq if
 				r d s k dstep drop
 			end
-			inc k
 		end
-		inc s
 	end
 end
 
@@ -1149,12 +1134,11 @@ func rxb s:&bytes -> &rx
 		8 array.new_default blist =rctext
 		8 array.new_default rxs =rcre
 	end
-	while i 8 i32.lt_s do
+	for i 8 do
 		rctext i array.get blist =t
 		t nonnull if
 			t s sameb if rcre i array.get rxs ref.as_non_null return end
 		end
-		inc i
 	end
 	s rxcomp =r
 	rctext rcnext s array.set blist
@@ -1230,9 +1214,8 @@ end
 func subres -> ?eq subout end
 # s[from..to) onto sb
 func sbrange s:&bytes from:i32 to:i32
-	while from to i32.lt_s do
+	for from to do
 		s from array.get_u bytes sbput
-		inc from
 	end
 end
 # the replacement t for the match mstart..mend of s, onto sb
@@ -1248,7 +1231,7 @@ func subrep s:&bytes t:&bytes
 		end
 		c '\\' i32.eq if
 			t i 1 i32.add n byteat =c
-			c '&' i32.eq c '\\' i32.eq i32.or if
+			oneof c { '&' '\\' } if
 				c sbput
 				i 2 i32.add =i
 				br $l

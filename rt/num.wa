@@ -27,7 +27,7 @@ func scannum s:?bytes from:i32 n:i32 -> i32
 	s i n byteat 32 i32.or 'e' i32.eq if
 		i 1 i32.add =j
 		s j n byteat =c
-		c '+' i32.eq c '-' i32.eq i32.or if inc j end
+		oneof c { '+' '-' } if inc j end
 		s j n byteat isdigit if s j n skipdigits =i end
 	end
 	i
@@ -88,10 +88,9 @@ func strtod s:?bytes from:i32 to:i32 -> f64
 		else
 			c '+' i32.eq if inc i end
 		end
-		while i to i32.lt_s do
+		for i to do
 			x 10 i32.mul s i array.get_u bytes '0' i32.sub i32.add =x
 			x 99999 i32.gt_s if 99999 =x end
-			inc i
 		end
 		neg if 0 x i32.sub =x end
 		de x i32.add =de
@@ -115,11 +114,10 @@ func strtod s:?bytes from:i32 to:i32 -> f64
 	sdn de i32.add 310 i32.gt_s if 1.0 0.0 f64.div return end
 	sdn de i32.add -325 i32.lt_s if 0.0 return end
 	# the first 19 digits
-	sdn 19 i32.lt_s if -> i32 sdn else 19 end =k
+	sdn 19 sdn 19 i32.lt_s select =k
 	0 =i
-	while i k i32.lt_s do
+	for i k do
 		m i64.const 10 i64.mul sd i array.get_u bytes i64.extend_i32_u i64.add =m
-		inc i
 	end
 	# below 10^15 & 10^22 both are exact, so one multiply or divide rounds right
 	sdn 16 i32.lt_s de 22 i32.le_s i32.and de -22 i32.ge_s i32.and if
@@ -139,11 +137,10 @@ global by &ints = 192 array.new_default ints end
 func bmuladd a:&ints n:i32 k:i32 c:i32 -> i32
 	local i:i32 t:i64 cc:i64
 	c i64.extend_i32_u =cc
-	while i n i32.lt_s do
+	for i n do
 		a i array.get ints i64.extend_i32_u k i64.extend_i32_u i64.mul cc i64.add =t
 		a i t i32.wrap_i64 array.set ints
 		t i64.const 32 i64.shr_u =cc
-		inc i
 	end
 	cc i64.eqz if n return end
 	a n cc i32.wrap_i64 array.set ints
@@ -169,14 +166,12 @@ func bcmp a:&ints n:i32 b:&ints m:i32 -> i32
 	local x:i32 y:i32
 	loop $l n if a n 1 i32.sub array.get ints i32.eqz if dec n br $l end end end
 	loop $l m if b m 1 i32.sub array.get ints i32.eqz if dec m br $l end end end
-	n m i32.lt_s if -1 return end
-	n m i32.gt_s if 1 return end
+	n m i32.ne if n m i32.gt_s n m i32.lt_s i32.sub return end
 	while n do
 		dec n
 		a n array.get ints =x
 		b n array.get ints =y
-		x y i32.lt_u if -1 return end
-		x y i32.gt_u if 1 return end
+		x y i32.ne if x y i32.gt_u x y i32.lt_u i32.sub return end
 	end
 	0
 end
@@ -201,7 +196,7 @@ func cmpmid lo:i64 -> i32
 	lo i64.const 1 i64.add fsplit =mh
 	fe =eh
 	# the half way point is (ml + mh) * 2^(k-1), lining both up to the lower exponent k
-	el eh i32.lt_s if -> i32 el else eh end =k
+	el eh el eh i32.lt_s select =k
 	ml el k i32.sub i64.extend_i32_u i64.shl mh eh k i32.sub i64.extend_i32_u i64.shl i64.add =ml
 	dec k
 	by 0 ml i32.wrap_i64 array.set ints
@@ -213,10 +208,9 @@ func cmpmid lo:i64 -> i32
 		1 =p
 		i 9 i32.add =j
 		j sdn i32.gt_s if sdn =j end
-		while i j i32.lt_s do
+		for i j do
 			c 10 i32.mul sd i array.get_u bytes i32.add =c
 			p 10 i32.mul =p
-			inc i
 		end
 		bx xn p c bmuladd =xn
 	end
@@ -293,7 +287,7 @@ func numprefix s:?bytes -> i32
 	s array.len =n
 	while s i n byteat isspace do inc i end
 	s i n byteat =c
-	c '-' i32.eq c '+' i32.eq i32.or if
+	oneof c { '-' '+' } if
 		c '-' i32.eq =neg
 		inc i
 		# only with a sign, as onetrue-awk & gawk do

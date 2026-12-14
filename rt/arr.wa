@@ -7,9 +7,8 @@
 func hashb s:&bytes -> i32
 	local h:i32 i:i32
 	-2128831035 =h
-	while i s array.len i32.lt_s do
+	for i s array.len do
 		h s i array.get_u bytes i32.xor 16777619 i32.mul =h
-		inc i
 	end
 	h
 end
@@ -103,7 +102,7 @@ end
 global aslot mut i32
 func afind a:&arr h:i32 -> i32
 	local idx:?ints m:i32 i:i32 e:i32 k:?bytes
-	a struct.get arr idx =idx
+	a.idx =idx
 	idx ref.is_null if -1 return end
 	idx array.len 1 i32.sub =m
 	h m aslotof =i
@@ -111,8 +110,8 @@ func afind a:&arr h:i32 -> i32
 		idx i array.get ints =e
 		e if
 			e 1 i32.sub =e
-			a struct.get arr hs e array.get ints h i32.eq if
-				a struct.get arr ks e array.get blist =k
+			a.hs e array.get ints h i32.eq if
+				a.ks e array.get blist =k
 				k nonnull if
 					kint if -> i32 k isame else k kb sameb end if e return end
 				end
@@ -128,20 +127,19 @@ end
 # makes idx again, big enough for one more entry
 func aindex a:&arr
 	local cap:i32 n:i32 m:i32 i:i32 h:i32 idx:?ints
-	a struct.get arr n =n
+	a.n =n
 	16 =cap
 	while cap n 1 i32.add 2 i32.mul i32.lt_s do cap 2 i32.mul =cap end
 	cap array.new_default ints =idx
 	cap 1 i32.sub =m
-	while i n i32.lt_s do
-		a struct.get arr ks i array.get blist nonnull if
-			a struct.get arr hs i array.get ints m aslotof =h
+	for i n do
+		a.ks i array.get blist nonnull if
+			a.hs i array.get ints m aslotof =h
 			while idx h array.get ints do
 				h 1 i32.add m i32.and =h
 			end
 			idx h i 1 i32.add array.set ints
 		end
-		inc i
 	end
 	a idx struct.set arr idx
 end
@@ -149,27 +147,26 @@ end
 # makes room for one more entry. When ks is full the entries move to new arrays, dropping deleted ones
 func aroom a:&arr
 	local cap:i32 n:i32 ks:?blist vs:?vals hs:?ints i:i32 j:i32 k:?bytes
-	a struct.get arr ks nonnull if
-		a struct.get arr n a struct.get arr ks array.len i32.lt_s if
-			a struct.get arr n 1 i32.add 2 i32.mul a struct.get arr idx array.len i32.le_s if return end
+	a.ks nonnull if
+		a.n a.ks array.len i32.lt_s if
+			a.n 1 i32.add 2 i32.mul a.idx array.len i32.le_s if return end
 			a aindex
 			return
 		end
 	end
-	a struct.get arr live 2 i32.mul 8 i32.add =cap
+	a.live 2 i32.mul 8 i32.add =cap
 	cap array.new_default blist =ks
 	cap array.new_default vals =vs
 	cap array.new_default ints =hs
-	a struct.get arr n =n
-	while i n i32.lt_s do
-		a struct.get arr ks i array.get blist =k
+	a.n =n
+	for i n do
+		a.ks i array.get blist =k
 		k nonnull if
 			ks j k array.set blist
-			vs j a struct.get arr vs i array.get vals array.set vals
-			hs j a struct.get arr hs i array.get ints array.set ints
+			vs j a.vs i array.get vals array.set vals
+			hs j a.hs i array.get ints array.set ints
 			inc j
 		end
-		inc i
 	end
 	a ks struct.set arr ks
 	a vs struct.set arr vs
@@ -181,13 +178,13 @@ end
 # adds the key as entry n, with value v. aroom & then afind must come first, afind setting aslot
 func aadd a:&arr h:i32 v:?eq
 	local e:i32
-	a struct.get arr n =e
-	a struct.get arr ks e kbytes array.set blist
-	a struct.get arr vs e v array.set vals
-	a struct.get arr hs e h array.set ints
-	a struct.get arr idx aslot e 1 i32.add array.set ints
+	a.n =e
+	a.ks e kbytes array.set blist
+	a.vs e v array.set vals
+	a.hs e h array.set ints
+	a.idx aslot e 1 i32.add array.set ints
 	a e 1 i32.add struct.set arr n
-	a a struct.get arr live 1 i32.add struct.set arr live
+	a a.live 1 i32.add struct.set arr live
 end
 
 func aclear a:&arr
@@ -209,7 +206,7 @@ func aref av:?eq k:?eq -> i32
 	a aroom
 	a h afind =e
 	e 0 i32.ge_s if e return end
-	a struct.get arr n =e
+	a.n =e
 	a h ref.null eq aadd
 	e
 end
@@ -243,9 +240,9 @@ func adel av:?eq k:?eq
 	av ref.cast &arr =a
 	a k akey afind =e
 	e 0 i32.lt_s if return end
-	a struct.get arr ks e ref.null bytes array.set blist
-	a struct.get arr vs e ref.null eq array.set vals
-	a a struct.get arr live 1 i32.sub struct.set arr live
+	a.ks e ref.null bytes array.set blist
+	a.vs e ref.null eq array.set vals
+	a a.live 1 i32.sub struct.set arr live
 end
 
 # delete a
@@ -255,14 +252,13 @@ func aclr av:?eq av ref.cast &arr aclear end
 func akeys av:?eq -> &vals
 	local a:&arr r:&vals i:i32 j:i32 k:?bytes
 	av ref.cast &arr =a
-	a struct.get arr live array.new_default vals =r
-	while i a struct.get arr n i32.lt_s do
-		a struct.get arr ks i array.get blist =k
+	a.live array.new_default vals =r
+	for i a.n do
+		a.ks i array.get blist =k
 		k nonnull if
 			r j k ref.as_non_null struct.new str array.set vals
 			inc j
 		end
-		inc i
 	end
 	r
 end

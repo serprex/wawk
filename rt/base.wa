@@ -78,8 +78,7 @@ global nodetab mut ?bytes
 macro inc v { @v 1 i32.add =@v }
 macro dec v { @v 1 i32.sub =@v }
 macro nonnull { ref.is_null i32.eqz }
-# node fields
-macro get n f { @n struct.get node @f }
+# set a node field
 macro set n f v { @n @v struct.set node @f }
 # add n to the list head..tail
 macro push head tail n { @tail ref.is_null if @n =@head else @tail @n struct.set node next end @n =@tail }

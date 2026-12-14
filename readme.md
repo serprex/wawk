@@ -53,6 +53,8 @@ Source is whitespace separated tokens, lines don't matter. `#` starts a comment.
 - `macro NAME p1 p2 { body }` defines a macro. `NAME x y` puts in its body with `@p1` replaced by `x` & `@p2` by `y`,
   also within a token: `=@p1`, `$@p2.top`. An arg written `{ tokens }` is several tokens, used where a body token is just `@p`.
   `@@` becomes a number new to each expansion, for labels. Macros are expanded wherever they appear, including in args
+- `oneof v { A B C }` is 1 when v, one token, equals one of the constants, else 0. With 3 or more constants
+  within 32 of each other it tests a bit of a mask, else it compares v with each
 
 ### Declarations
 
@@ -93,11 +95,14 @@ Ops with no `$label` use numbers for depth. On top of those:
 
 - `5` `-1` `0x10` `'a'` push an i32, `1.5` `1e22` an f64
 - `x` gets local or global x, or calls function x
+- `x.f` gets field f of the struct in local or global x, by x's type. `x.f.g` goes on to field g of that, & so on
 - `=x` sets local or global x, `:=x` tees local x
 - `local x:i32 y:?node` declares locals, anywhere in a function
 - `block $l -> i32`, `loop $l`, `if -> i32 i32`, `block type=NAME`: label & block type are optional
 - `else cond then .. end` is else if: `then` is an if that takes up the rest of the else, & its `end` also ends the outer if
 - `while $l cond do .. end` is a loop that runs while cond is true: `loop $l cond if .. br $l end end`. `$l` is optional, `br $l` in the body goes round again
+- `for $l i bound.. do .. end` is `while i bound.. i32.lt_s do .. inc i end`, i being a local or global i32.
+  `$l` is optional, `br $l` in the body goes on to the next i
 - `switch $l value.. case A .. case B case C .. default .. end` is a `br_table` on the i32 value. Cases are
   constants, one after another share a body. Each body ends with a `br` out of the switch, unless it ends with
   `return`, `unreachable` or `br`. With no default, other values go past the `end`. `$l` is optional, the switch's

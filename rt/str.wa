@@ -36,11 +36,10 @@ func recase v:?eq from:i32 d:i32 -> ?eq
 	local s:&bytes r:&bytes i:i32 c:i32
 	v tostr =s
 	s array.len array.new_default bytes =r
-	while i s array.len i32.lt_s do
+	for i s array.len do
 		s i array.get_u bytes =c
 		c from i32.sub 26 i32.lt_u if c d i32.add =c end
 		r i c array.set bytes
-		inc i
 	end
 	r struct.new str
 end

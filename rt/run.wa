@@ -109,9 +109,8 @@ end
 # tab[at..at+m) is s
 func sameat tab:?bytes at:i32 s:?bytes m:i32 -> i32
 	local i:i32
-	while i m i32.lt_s do
+	for i m do
 		tab at i i32.add array.get_u bytes s i array.get_u bytes i32.ne if 0 return end
-		inc i
 	end
 	1
 end
@@ -190,9 +189,8 @@ func growfields n:i32
 		nb 0 flds 0 nf array.copy vals vals
 		nb =flds
 	end
-	while nf n i32.lt_s do
+	for nf n do
 		flds nf emptyv array.set vals
-		inc nf
 	end
 end
 
@@ -201,22 +199,20 @@ func rebuild
 	local i:i32 ofs:&bytes
 	S_OFS specbytes =ofs
 	0 =sblen
-	while i nf i32.lt_s do
+	for i nf do
 		i if ofs sbputs end
 		flds i array.get vals tostr sbputs
-		inc i
 	end
 	sbtake struct.new str =rec
 end
 func sbputs s:?bytes
 	local i:i32
-	while i s array.len i32.lt_s do
+	for i s array.len do
 		s i array.get_u bytes sbput
-		inc i
 	end
 end
 
-func isblank c:i32 -> i32 c ' ' i32.eq c '\t' i32.eq i32.or c '\n' i32.eq i32.or end
+func isblank c:i32 -> i32 oneof c { ' ' '\t' '\n' } end
 
 # split $0 by FS, if it isn't yet
 func splitrec
@@ -257,14 +253,13 @@ func splitstr s:&bytes fs:&bytes nl:i32
 	s array.len =n
 	n i32.eqz if return end
 	fs array.len i32.eqz if
-		while i n i32.lt_s do
+		for i n do
 			s i i 1 i32.add spadd
-			inc i
 		end
 		return
 	end
 	fs 0 array.get_u bytes =sep
-	nl if -> i32 '\n' else -1 end =nl
+	'\n' -1 nl select =nl
 	sep ' ' i32.eq if
 		loop $f
 			loop $b i n i32.lt_s if s i array.get_u bytes isblank if inc i br $b end end end
@@ -350,9 +345,8 @@ end
 func splitfill av:?eq -> f64
 	local i:i32
 	av ref.cast &arr aclear
-	while i sn i32.lt_s do
+	for i sn do
 		av i 1 i32.add f64.convert_i32_s mknum sv i array.get vals aset
-		inc i
 	end
 	sn f64.convert_i32_s
 end
@@ -367,10 +361,9 @@ end
 # print's args when they had to be all made first
 func printvals a:?vals
 	local i:i32
-	while i a array.len i32.lt_s do
+	for i a array.len do
 		i if printofs end
 		a i array.get vals printval
-		inc i
 	end
 	printors
 end
@@ -391,7 +384,7 @@ end
 # nextfile: closes the current input, so the next record comes from the next operand
 func rtnextfile
 	local fd:i32
-	inp struct.get strm fd =fd
+	inp.fd =fd
 	fd 0 i32.gt_s if fd hostclose drop end
 	inp -1 struct.set strm fd
 end
@@ -451,12 +444,12 @@ end
 func nextline -> ?bytes
 	local r:?bytes fd:i32
 	loop $l
-		inp struct.get strm fd 0 i32.lt_s if
+		inp.fd 0 i32.lt_s if
 			openinput i32.eqz if ref.null bytes return end
 		end
 		inp ref.as_non_null readrec =r
 		r nonnull if r return end
-		inp struct.get strm fd =fd
+		inp.fd =fd
 		fd if fd hostclose drop end
 		inp -1 struct.set strm fd
 		br $l
@@ -491,9 +484,9 @@ end
 
 func readch s:&strm sep:i32 -> ?bytes
 	local i:i32 buf:&bytes pos:i32 len:i32
-	s struct.get strm buf =buf
-	s struct.get strm pos =pos
-	s struct.get strm len =len
+	s.buf =buf
+	s.pos =pos
+	s.len =len
 	pos =i
 	loop $l
 		i len i32.lt_s if
@@ -505,11 +498,11 @@ func readch s:&strm sep:i32 -> ?bytes
 			inc i
 			br $l
 		end
-		s struct.get strm eof i32.eqz if
+		s.eof i32.eqz if
 			i s fillin i32.sub =i
-			s struct.get strm buf =buf
-			s struct.get strm pos =pos
-			s struct.get strm len =len
+			s.buf =buf
+			s.pos =pos
+			s.len =len
 			br $l
 		end
 	end
@@ -526,7 +519,7 @@ end
 func readpara s:&strm -> ?bytes
 	local k:i32 j:i32 c:i32
 	while s 0 peekat '\n' i32.eq do
-		s s struct.get strm pos 1 i32.add struct.set strm pos
+		s s.pos 1 i32.add struct.set strm pos
 	end
 	block $end
 		loop $l
@@ -554,10 +547,10 @@ end
 func readrx s:&strm r:&rx -> ?bytes
 	local buf:&bytes pos:i32 len:i32 from:i32 bol:i32 m:i32
 	loop $l
-		s struct.get strm buf =buf
-		s struct.get strm pos =pos
-		s struct.get strm len =len
-		s struct.get strm seen if -> i32 -1 else pos end =bol
+		s.buf =buf
+		s.pos =pos
+		s.len =len
+		-1 pos s.seen select =bol
 		pos =from
 		0 =m
 		loop $e
@@ -574,11 +567,11 @@ func readrx s:&strm r:&rx -> ?bytes
 		end
 		# a match at the end of what's read so far might go on further
 		m if
-			mend len i32.lt_s s struct.get strm eof i32.or if
+			mend len i32.lt_s s.eof i32.or if
 				s mstart pos i32.sub mend pos i32.sub recout return
 			end
 		end
-		s struct.get strm eof i32.eqz if
+		s.eof i32.eqz if
 			s fillin drop
 			br $l
 		end
@@ -593,9 +586,9 @@ end
 func peekat s:&strm i:i32 -> i32
 	local at:i32
 	loop $l
-		s struct.get strm pos i i32.add =at
-		at s struct.get strm len i32.lt_s if s struct.get strm buf at array.get_u bytes return end
-		s struct.get strm eof i32.eqz if
+		s.pos i i32.add =at
+		at s.len i32.lt_s if s.buf at array.get_u bytes return end
+		s.eof i32.eqz if
 			s fillin drop
 			br $l
 		end
@@ -606,8 +599,8 @@ end
 # the record in s's next k unused bytes, ended by the bytes up to j: moves past both & sets RT to the latter
 func recout s:&strm k:i32 j:i32 -> &bytes
 	local pos:i32 buf:&bytes
-	s struct.get strm pos =pos
-	s struct.get strm buf =buf
+	s.pos =pos
+	s.buf =buf
 	specv S_RT buf pos k i32.add j k i32.sub slice struct.new str array.set vals
 	s pos j i32.add struct.set strm pos
 	buf pos k slice
@@ -616,16 +609,16 @@ end
 # moves s's unused bytes to the start of its buffer & reads more after them. Gives how far they moved
 func fillin s:&strm -> i32
 	local sh:i32 n:i32 len:i32 buf:&bytes
-	s struct.get strm pos =sh
-	s struct.get strm buf =buf
-	s struct.get strm len sh i32.sub =len
+	s.pos =sh
+	s.buf =buf
+	s.len sh i32.sub =len
 	buf 0 buf sh len array.copy bytes bytes
 	s 0 struct.set strm pos
 	len 4096 i32.add buf array.len i32.gt_s if
 		buf len grow =buf
 		s buf struct.set strm buf
 	end
-	s struct.get strm fd 0 4096 hostread =n
+	s.fd 0 4096 hostread =n
 	n 0 i32.le_s if
 		s len struct.set strm len
 		s 1 struct.set strm eof

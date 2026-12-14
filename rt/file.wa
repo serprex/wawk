@@ -5,17 +5,16 @@
 global strs mut ?strms
 global nstrs mut i32
 
-func isout k:i32 -> i32 k F_OUT i32.eq k F_APP i32.eq i32.or k F_POUT i32.eq i32.or end
+func isout k:i32 -> i32 oneof k { F_OUT F_APP F_POUT } end
 
 # index of the open stream named s, -1 if none. out is 1 for output only, 0 for input only, -1 for either
 func findstrm s:&bytes out:i32 -> i32
 	local i:i32 r:&strm
-	while i nstrs i32.lt_s do
+	for i nstrs do
 		strs i array.get strms ref.as_non_null =r
-		r struct.get strm name s sameb if
-			out 0 i32.lt_s r struct.get strm kind isout out i32.eq i32.or if i return end
+		r.name s sameb if
+			out 0 i32.lt_s r.kind isout out i32.eq i32.or if i return end
 		end
-		inc i
 	end
 	-1
 end
@@ -50,27 +49,25 @@ end
 func flushall
 	local i:i32 r:&strm
 	sout ref.as_non_null sflush
-	while i nstrs i32.lt_s do
+	for i nstrs do
 		strs i array.get strms ref.as_non_null =r
-		r struct.get strm kind isout if r sflush end
-		inc i
+		r.kind isout if r sflush end
 	end
 end
 
 # closes s, giving the status of a command or 0
 func closestrm s:&strm -> i32
-	s struct.get strm kind isout if s sflush end
-	s struct.get strm kind F_POUT i32.eq if flushall end
-	s struct.get strm fd hostclose
+	s.kind isout if s sflush end
+	s.kind F_POUT i32.eq if flushall end
+	s.fd hostclose
 end
 
 # at the end: stdout first, then the rest in the order they were opened
 func closeall
 	local i:i32
 	sout ref.as_non_null sflush
-	while i nstrs i32.lt_s do
+	for i nstrs do
 		strs i array.get strms ref.as_non_null closestrm drop
-		inc i
 	end
 	0 =nstrs
 	flush
@@ -97,7 +94,7 @@ func oredir v:?eq t:i32
 			serr ref.as_non_null useout
 			return
 		end
-		t T_APPEND i32.eq if -> i32 F_APP else F_OUT end =k
+		F_APP F_OUT t T_APPEND i32.eq select =k
 	end
 	s k openstrm =r
 	r ref.is_null if
@@ -135,7 +132,7 @@ func bgetline src:?eq k:i32 tovar:i32 -> i32
 		strs i array.get strms =st
 	else
 		k 2 i32.eq if flushall end
-		s k 1 i32.eq if -> i32 F_IN else F_PIN end openstrm =st
+		s F_IN F_PIN k 1 i32.eq select openstrm =st
 		st ref.is_null if -1 return end
 	end
 	st ref.as_non_null readrec =r

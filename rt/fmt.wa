@@ -59,9 +59,8 @@ end
 # whether limbs 0..n of bn are all 0
 func bnzero n:i32 -> i32
 	local i:i32
-	while i n i32.lt_s do
+	for i n do
 		bn i array.get ints if 0 return end
-		inc i
 	end
 	1
 end
@@ -119,11 +118,10 @@ end
 # the next digit of the fraction
 func fracdig -> i32
 	local i:i32 c:i64 t:i64
-	while i fk i32.lt_s do
+	for i fk do
 		bn i array.get ints i64.extend_i32_u i64.const 10 i64.mul c i64.add =t
 		bn i t i32.wrap_i64 array.set ints
 		t i64.const 32 i64.shr_u =c
-		inc i
 	end
 	c i32.wrap_i64
 end
@@ -138,9 +136,8 @@ end
 
 # whether any digit from i on isn't 0
 func dsticky i:i32 -> i32
-	while i dgn i32.lt_s do
+	for i dgn do
 		dg i array.get_u bytes if 1 return end
-		inc i
 	end
 	fk bnzero i32.eqz
 end
@@ -193,9 +190,8 @@ func tbput c:i32
 	inc tblen
 end
 func tbdigs from:i32 to:i32
-	while from to i32.lt_s do
+	for from to do
 		dg from array.get_u bytes '0' i32.add tbput
-		inc from
 	end
 end
 
@@ -219,7 +215,7 @@ func tbexp z:i32 p:i32 alt:i32 strip:i32 ec:i32 x:i32
 	z 1 i32.add z 1 i32.add p i32.add tbdigs
 	strip if tbstrip end
 	ec tbput
-	x 0 i32.lt_s if -> i32 '-' else '+' end tbput
+	'-' '+' x 0 i32.lt_s select tbput
 	x 0 i32.lt_s if 0 x i32.sub =x end
 	x 10 i32.lt_s if '0' tbput end
 	x i64.extend_i32_u 10 0 tbuint
@@ -227,13 +223,12 @@ end
 # drops 0s after a point, & the point if they were all there was after it
 func tbstrip
 	local i:i32
-	while i tblen i32.lt_s do
+	for i tblen do
 		tb i array.get_u bytes '.' i32.eq if
 			while tb tblen 1 i32.sub array.get_u bytes '0' i32.eq do dec tblen end
 			tb tblen 1 i32.sub array.get_u bytes '.' i32.eq if dec tblen end
 			return
 		end
-		inc i
 	end
 end
 # v's digits in base b
@@ -244,7 +239,7 @@ func tbuint v:i64 b:i32 upper:i32
 	d 10 i32.lt_s if
 		d '0' i32.add tbput
 	else
-		d 10 i32.sub upper if -> i32 'A' else 'a' end i32.add tbput
+		d 10 i32.sub 'A' 'a' upper select i32.add tbput
 	end
 end
 # 0s before what's in tb, so it's at least p long
@@ -283,7 +278,7 @@ func tbfloat x:f64 c:i32 p:i32 alt:i32
 	local z:i32 lc:i32 ec:i32
 	x dgen
 	c 32 i32.or =lc
-	c 32 i32.and if -> i32 'e' else 'E' end =ec
+	'e' 'E' c 32 i32.and select =ec
 	lc 'f' i32.eq if
 		ni 1 i32.add p i32.add dround
 		p alt tbfixed
@@ -316,7 +311,7 @@ func tbhex x:f64 c:i32 p:i32 alt:i32
 		m i64.const 0x10000000000000 i64.or =m
 		e 1023 i32.sub =e
 	else
-		m i64.eqz if -> i32 0 else -1022 end =e
+		0 -1022 m i64.eqz select =e
 	end
 	# m is the leading digit then 13 more
 	13 =n
@@ -343,11 +338,11 @@ func tbhex x:f64 c:i32 p:i32 alt:i32
 	while n do
 		dec n
 		m n 2 i32.shl i64.extend_i32_u i64.shr_u i32.wrap_i64 15 i32.and =d
-		d 10 i32.lt_s if -> i32 d '0' i32.add else d 10 i32.sub c i32.add end tbput
+		d '0' i32.add d 10 i32.sub c i32.add d 10 i32.lt_s select tbput
 	end
 	while p 13 i32.gt_s do '0' tbput dec p end
 	c 15 i32.add tbput
-	e 0 i32.lt_s if -> i32 '-' else '+' end tbput
+	'-' '+' e 0 i32.lt_s select tbput
 	e 0 i32.lt_s if 0 e i32.sub =e end
 	e i64.extend_i32_u 10 0 tbuint
 end
@@ -371,13 +366,13 @@ func tbinf x:f64 c:i32
 	local u:i32
 	c 32 i32.and i32.eqz =u
 	x x f64.ne if
-		u if -> i32 'N' else 'n' end =c
+		'N' 'n' u select =c
 		c tbput
 		c 13 i32.sub tbput
 		c tbput
 		return
 	end
-	u if -> i32 'I' else 'i' end =c
+	'I' 'i' u select =c
 	c tbput
 	c 5 i32.add tbput
 	c 3 i32.sub tbput
@@ -469,8 +464,7 @@ func flagof c:i32 -> i32
 end
 # whether c is a length letter, which means nothing here
 func islenc c:i32 -> i32
-	c 'h' i32.eq c 'l' i32.eq i32.or c 'L' i32.eq i32.or c 'q' i32.eq i32.or
-	c 'j' i32.eq i32.or c 'z' i32.eq i32.or c 't' i32.eq i32.or
+	oneof c { 'h' 'l' 'L' 'q' 'j' 'z' 't' }
 end
 # whether c is a conversion letter other than %. Each mask has a bit per letter from a or A:
 # c d e f g i o s u x a, & A E F G X
@@ -579,11 +573,11 @@ func fmt1 v:?eq c:i32 fl:i32 w:i32 p:i32
 		s array.len =k
 		p 0 i32.ge_s p k i32.lt_s i32.and if p =k end
 		0 =b
-		while b k i32.lt_s do s b array.get_u bytes tbput inc b end
+		for b k do s b array.get_u bytes tbput end
 		0 w left 0 fput
 		return
 	end
-	c 'd' i32.eq c 'i' i32.eq i32.or if
+	oneof c { 'd' 'i' } if
 		v tonum =x
 		x isfinite i32.eqz if
 			x c tbinf
@@ -595,9 +589,9 @@ func fmt1 v:?eq c:i32 fl:i32 w:i32 p:i32
 		x 0.0 f64.lt fl signpre w left fl F_ZERO i32.and 0 i32.ne p 0 i32.lt_s i32.and fput
 		return
 	end
-	c 'o' i32.eq c 'u' i32.eq i32.or c 'x' i32.eq i32.or c 'X' i32.eq i32.or if
+	oneof c { 'o' 'u' 'x' 'X' } if
 		v tonum =x
-		x 0.0 f64.lt if -> i64 x i64.trunc_sat_f64_s else x i64.trunc_sat_f64_u end =u
+		x i64.trunc_sat_f64_s x i64.trunc_sat_f64_u x 0.0 f64.lt select =u
 		10 =b
 		c 'o' i32.eq if 8 =b end
 		c 32 i32.or 'x' i32.eq if 16 =b end
@@ -678,7 +672,7 @@ func numfmt x:f64 k:i32 -> &bytes
 	# +inf -inf +nan -nan, as onetrue-awk & gawk print them
 	x isfinite i32.eqz if
 		0 =tblen
-		x signbit if -> i32 '-' else '+' end tbput
+		'-' '+' x signbit select tbput
 		x 'a' tbinf
 		tb 0 tblen slice return
 	end

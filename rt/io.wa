@@ -24,17 +24,16 @@ func useout s:&strm
 	outfd 2 i32.eq if flush end
 	cur outlen struct.set strm len
 	s =cur
-	s struct.get strm buf =out
-	s struct.get strm len =outlen
-	s struct.get strm fd =outfd
+	s.buf =out
+	s.len =outlen
+	s.fd =outfd
 end
 
 func flush
 	local i:i32
 	outlen i32.eqz if return end
-	while i outlen i32.lt_s do
+	for i outlen do
 		i out i array.get_u bytes i32.store8
-		inc i
 	end
 	outfd 0 outlen hostwrite
 	0 =outlen
@@ -76,13 +75,12 @@ end
 func putquoted s:?bytes
 	local i:i32 c:i32
 	'"' putc
-	while i s array.len i32.lt_s do
+	for i s array.len do
 		s i array.get_u bytes =c
-		c '"' i32.eq c '\\' i32.eq i32.or if '\\' putc end
+		oneof c { '"' '\\' } if '\\' putc end
 		c '\n' i32.eq if '\\' putc 'n' =c end
 		c '\t' i32.eq if '\\' putc 't' =c end
 		c putc
-		inc i
 	end
 	'"' putc
 end
@@ -141,7 +139,7 @@ func unexpected
 	tokline putint
 	say ": unexpected "
 	toknames tok putword
-	is T_NAME is T_FUNC_NAME i32.or is T_BUILTIN i32.or is T_NUMBER i32.or if
+	oneof tok { T_NAME T_FUNC_NAME T_BUILTIN T_NUMBER } if
 		' ' putc
 		tokstr puts
 	end
@@ -176,9 +174,8 @@ func memput s:?bytes n:i32
 	local i:i32 need:i32
 	n 65535 i32.add 16 i32.shr_u memory.size i32.sub =need
 	need 0 i32.gt_s if need memory.grow drop end
-	while i n i32.lt_s do
+	for i n do
 		i s i array.get_u bytes i32.store8
-		inc i
 	end
 end
 
@@ -194,9 +191,8 @@ end
 func frommem n:i32 -> &bytes
 	local i:i32 r:&bytes
 	n array.new_default bytes =r
-	while i n i32.lt_s do
+	for i n do
 		r i i i32.load8_u array.set bytes
-		inc i
 	end
 	r
 end

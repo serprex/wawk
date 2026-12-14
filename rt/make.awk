@@ -368,6 +368,7 @@ function expand(   t, at) {
 		else if (t == "const") { t = pop(); CONST[t] = resolve(pop()) }
 		else if (t == "enum") doenum()
 		else if (t == "header") defheader(at)
+		else if (t == "oneof") oneof(at)
 		else if (t in MACN) callmacro(t, at)
 		else {
 			T[++NT] = resolve(t)
@@ -457,6 +458,47 @@ function subst(tok, val, multi,   out, nm) {
 		tok = substr(tok, RSTART + RLENGTH)
 	}
 	return out tok
+}
+
+# oneof v { A B C .. }: 1 if v, one token, is one of the constants, else 0.
+# 1 or 2 constants compare one by one. More, within 32 of each other, test a bit of a mask:
+# v-lo <u span & mask >> (v-lo). The first part is 0 when v is out of range, so the shift's wrap doesn't matter
+function oneof(at,   v, t, n, k, x, lo, hi, out, m, mask, seen, j) {
+	v = pop()
+	if (v == "{" || (v in MACN)) die("oneof wants one token for its value")
+	if (pop() != "{") die("oneof wants {")
+	n = 0
+	while ((t = pop()) != "}") {
+		if (t in MACN) die("oneof wants constants")
+		x = i32v(resolve(t))
+		if (x in seen) continue
+		seen[x] = 1
+		k[++n] = x
+		if (n == 1 || x < lo) lo = x
+		if (n == 1 || x > hi) hi = x
+	}
+	if (n == 0) die("oneof wants a constant")
+	m = 0
+	if (n < 3 || hi - lo >= 32) {
+		for (j = 1; j <= n; j++) {
+			out[++m] = v; out[++m] = k[j]; out[++m] = "i32.eq"
+			if (j > 1) out[++m] = "i32.or"
+		}
+	} else {
+		mask = 0
+		for (j = 1; j <= n; j++) mask += 2 ^ (k[j] - lo)
+		if (mask >= 2 ^ 31) mask -= 2 ^ 32
+		out[++m] = v
+		if (lo) { out[++m] = lo; out[++m] = "i32.sub" }
+		out[++m] = hi - lo + 1; out[++m] = "i32.lt_u"
+		out[++m] = mask; out[++m] = v
+		if (lo) { out[++m] = lo; out[++m] = "i32.sub" }
+		out[++m] = "i32.shr_u"; out[++m] = "i32.and"
+	}
+	for (j = m; j >= 1; j--) {
+		PS[++NP] = out[j]
+		PL[NP] = at
+	}
 }
 
 # enum [start] { NAMES.. }
@@ -842,7 +884,7 @@ function datalen(x,   i) {
 # kd[d] marks blocks made by the shorthands below: "then" is an if whose end also ends the if it's in,
 # "while" a loop waiting for its do, "loop" one that's had it, "do" the if in it, whose end loops back,
 # "switch" the block around a switch, "case" the blocks a switch's cases end & "swval" the one with its value
-function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, z, pv, incase, empty) {
+function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, z, pv, incase, empty, fv, fl) {
 	d = 0
 	while (1) {
 		pv = t
@@ -899,7 +941,21 @@ function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, z, pv, incase, e
 			continue
 		}
 		if (t == "end") {
-			if (d && kd[d] == "while") die("while without do")
+			if (d && (kd[d] == "while" || kd[d] == "for")) die(kd[d] " without do")
+			# end the body's block, step the counter, br to the loop & end the if
+			if (d && kd[d] == "forbody") {
+				b(11)
+				kd[d] = ""
+				d--
+			}
+			if (d && kd[d] == "fordo") {
+				getset(enc, fv[d - 1], 0)
+				b(65); b(1); b(106)
+				getset(enc, fv[d - 1], 1)
+				b(12); b(1); b(11)
+				kd[d] = ""
+				d--
+			}
 			if (d && kd[d] == "do") {
 				# br to the loop, then end the if, leaving the loop's end to below
 				b(12); b(1); b(11)
@@ -915,7 +971,7 @@ function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, z, pv, incase, e
 			continue
 		}
 		if (t == "else") {
-			if (kd[d] == "do") die("else in a do")
+			if (kd[d] == "do" || kd[d] == "fordo" || kd[d] == "forbody") die("else in a do")
 			els[d] = 1
 		}
 		# cond then: an if that's the rest of an else, sharing its end
@@ -936,6 +992,33 @@ function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, z, pv, incase, e
 			if (peek() ~ /^\$/) x = tk()
 			lbl[++d] = x
 			kd[d] = "while"
+			continue
+		}
+		# for $l i bound.. do .. end: runs the body for i from where it is up to bound-1, adding 1 each time.
+		# With $l the body is in a block $l, so br $l goes on to the next i
+		if (t == "for") {
+			b(3); b(64)
+			x = ""
+			if (peek() ~ /^\$/) x = tk()
+			lbl[++d] = ""
+			kd[d] = "for"
+			fv[d] = tk()
+			fl[d] = x
+			getset(enc, fv[d], 0)
+			continue
+		}
+		if (t == "do" && kd[d] == "for") {
+			kd[d] = "loop"
+			b(72)
+			b(4); b(64)
+			lbl[++d] = ""
+			kd[d] = "fordo"
+			x = fl[d - 1]
+			if (x != "") {
+				b(2); b(64)
+				lbl[++d] = x
+				kd[d] = "forbody"
+			}
 			continue
 		}
 		if (t == "do") {
@@ -1088,11 +1171,37 @@ function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, z, pv, incase, e
 				if (t in LOCIDX) { b(32); uleb(LOCIDX[t]) }
 				else if (t in GIDX) { b(35); uleb(GIDX[t]) }
 				else if (t in FIDX) { b(16); uleb(FIDX[t]) }
+				else if (index(t, ".")) fields(t)
 				else die("unknown word " t)
 			}
 			continue
 		}
 		die("can't read " t)
+	}
+}
+
+# gets local or global x, or sets it when set is 1
+function getset(enc, x, set) {
+	if (!enc) return
+	if (x in LOCIDX) { b(32 + set); uleb(LOCIDX[x]) }
+	else if (x in GIDX) { b(35 + set); uleb(GIDX[x]) }
+	else die("no local or global " x)
+}
+
+# x.f.g: local or global x, then struct.get of each field, each from the type the one before has
+function fields(t,   n, a, i, ty, k, f) {
+	n = split(t, a, ".")
+	if (a[1] in LOCIDX) ty = LOCTY[LOCIDX[a[1]]]
+	else if (a[1] in GIDX) ty = GIDX[a[1]] < NIG ? IGTY[GIDX[a[1]]] : DGTY[GIDX[a[1]] - NIG + 1]
+	else die("unknown word " t)
+	getset(1, a[1], 0)
+	for (i = 2; i <= n; i++) {
+		if (ty !~ /^[&?]/) die(a[i - 1] " in " t " isn't a ref")
+		k = tyidx(substr(ty, 2))
+		f = fieldidx(substr(ty, 2), a[i])
+		ty = TYF[k, f]
+		if (ty in PACKED) die("field " a[i] " in " t " is packed")
+		b(251); b(2); uleb(k); uleb(f)
 	}
 }
 
@@ -1105,7 +1214,7 @@ function swscan(   p, dep, t, v, last) {
 	last = 0
 	for (p = P; p <= NT; p++) {
 		t = T[p]
-		if (t == "block" || t == "loop" || t == "if" || t == "try_table" || t == "while" || t == "switch") dep++
+		if (t == "block" || t == "loop" || t == "if" || t == "try_table" || t == "while" || t == "for" || t == "switch") dep++
 		else if (t == "end") {
 			if (dep-- > 0) continue
 			if (SWN == 0) die("switch without a case")

@@ -66,9 +66,7 @@ func cmp a:?eq b:?eq -> i32
 	a isnumv b isnumv i32.and if
 		a tonum =x
 		b tonum =y
-		x y f64.lt if -1 return end
-		x y f64.gt if 1 return end
-		0 return
+		x y f64.gt x y f64.lt i32.sub return
 	end
 	a tostr b tostr bytescmp
 end
@@ -77,9 +75,7 @@ func cmpn v:?eq x:f64 -> i32
 	local y:f64
 	v isnumv if
 		v tonum =y
-		y x f64.lt if -1 return end
-		y x f64.gt if 1 return end
-		0 return
+		y x f64.gt y x f64.lt i32.sub return
 	end
 	v tostr x numtostr bytescmp
 end
@@ -90,15 +86,12 @@ func bytescmp a:&bytes b:&bytes -> i32
 	local i:i32 n:i32 c:i32 d:i32
 	a array.len =n
 	b array.len n i32.lt_s if b array.len =n end
-	while i n i32.lt_s do
+	for i n do
 		a i array.get_u bytes =c
 		b i array.get_u bytes =d
-		c d i32.lt_u if -1 return end
-		c d i32.gt_u if 1 return end
-		inc i
+		c d i32.ne if c d i32.gt_u c d i32.lt_u i32.sub return end
 	end
-	a array.len b array.len i32.lt_s if -1 return end
-	a array.len b array.len i32.gt_s
+	a array.len b array.len i32.gt_s a array.len b array.len i32.lt_s i32.sub
 end
 
 func concat a:?eq b:?eq -> ?eq
@@ -113,20 +106,18 @@ end
 # a b c..: all the parts joined at once. Each part's text is put back in a, which is made for this call
 func concatn a:?vals -> ?eq
 	local i:i32 n:i32 s:&bytes r:&bytes
-	while i a array.len i32.lt_s do
+	for i a array.len do
 		a i array.get vals tostr =s
 		a i s array.set vals
 		n s array.len i32.add =n
-		inc i
 	end
 	n array.new_default bytes =r
 	0 =n
 	0 =i
-	while i a array.len i32.lt_s do
+	for i a array.len do
 		a i array.get vals ref.cast &bytes =s
 		r n s 0 s array.len array.copy bytes bytes
 		n s array.len i32.add =n
-		inc i
 	end
 	r struct.new str
 end
