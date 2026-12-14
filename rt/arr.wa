@@ -1,6 +1,6 @@
 # Awk arrays: string keys to vals. Entries are kept in the order they were added, in ks vs & hs
 # (key, value & hash), with ks[i] null once deleted. idx is the hash table: each slot holds an entry's
-# index + 1, or 0 when empty, & it has twice as many slots as there's room for entries.
+# index + 1, or 0 when empty. Its size is a power of 2, at least twice n, so it's at most half full.
 # n is how many entries are used, deleted ones too, live how many aren't deleted
 
 # FNV-1a
@@ -14,14 +14,99 @@ func hashb s:&bytes -> i32
 	h
 end
 
-# entry of key s, its hash being h, or -1. When it's -1 aslot is the empty slot where it would go
+# The key being looked up. A number that's an integer is kept as its sign & digits, kneg & ku,
+# with kint set: its string is made only when it's added. Otherwise it's kb, the key as a string
+global kb mut ?bytes
+global kint mut i32
+global kneg mut i32
+global ku mut i64
+
+# sets the key to k & gives its hash, the same hash its string would get from hashb
+func akey k:?val -> i32
+	local x:f64 h:i32 p:i64 v:i64 d:i64
+	0 =kint
+	k ref.test &num if
+		k ref.cast &num struct.get num n =x
+		# the integers numfmt writes without CONVFMT, & that fit in an i64
+		x f64.trunc x f64.eq x f64.abs 9.2e18 f64.lt i32.and if
+			1 =kint
+			x 0.0 f64.lt =kneg
+			x f64.abs i64.trunc_f64_u =ku
+			-2128831035 =h
+			kneg if h '-' i32.xor 16777619 i32.mul =h end
+			# hash the digits as they'd be written, first to last
+			kpow =p
+			ku =v
+			loop $l
+				v p i64.div_u =d
+				h d i32.wrap_i64 '0' i32.add i32.xor 16777619 i32.mul =h
+				v d p i64.mul i64.sub =v
+				p i64.const 10 i64.div_u =p
+				p i64.eqz i32.eqz if br $l end
+			end
+			h return
+		end
+	end
+	k tostr =kb
+	kb ref.as_non_null hashb
+end
+
+# the biggest power of 10 that's at most ku, 1 for 0
+func kpow -> i64
+	local p:i64
+	i64.const 1 =p
+	while p i64.const 10 i64.mul ku i64.le_u do p i64.const 10 i64.mul =p end
+	p
+end
+
+# whether s is the integer key's string
+func isame s:?bytes -> i32
+	local i:i32 n:i32 p:i64 v:i64 d:i64
+	s array.len =n
+	kneg if
+		n i32.eqz if 0 return end
+		s 0 array.get_u bytes '-' i32.ne if 0 return end
+		1 =i
+	end
+	kpow =p
+	ku =v
+	loop $l
+		i n i32.ge_s if 0 return end
+		v p i64.div_u =d
+		s i array.get_u bytes d i32.wrap_i64 '0' i32.add i32.ne if 0 return end
+		inc i
+		v d p i64.mul i64.sub =v
+		p i64.const 10 i64.div_u =p
+		p i64.eqz i32.eqz if br $l end
+	end
+	i n i32.eq
+end
+
+# the key as a string, to add it
+func kbytes -> &bytes
+	kint if
+		0 =tblen
+		kneg if '-' tbput end
+		ku 10 0 tbuint
+		tb 0 tblen slice return
+	end
+	kb ref.as_non_null
+end
+
+# the slot in an idx of size m + 1 where hash h starts looking: Fibonacci hashing, the top bits
+# of h times 2^32 / golden ratio, which mixes all of h's bits into them
+func aslotof h:i32 m:i32 -> i32
+	h -1640531527 i32.mul m i32.clz i32.shr_u
+end
+
+# entry of the key, its hash being h, or -1. When it's -1 aslot is the empty slot where it would go
 global aslot mut i32
-func afind a:&arr s:&bytes h:i32 -> i32
+func afind a:&arr h:i32 -> i32
 	local idx:?ints m:i32 i:i32 e:i32 k:?bytes
 	a struct.get arr idx =idx
 	idx ref.is_null if -1 return end
 	idx array.len 1 i32.sub =m
-	h m i32.and =i
+	h m aslotof =i
 	loop $l
 		idx i array.get ints =e
 		e if
@@ -29,7 +114,7 @@ func afind a:&arr s:&bytes h:i32 -> i32
 			a struct.get arr hs e array.get ints h i32.eq if
 				a struct.get arr ks e array.get blist =k
 				k nonnull if
-					k s sameb if e return end
+					kint if -> i32 k isame else k kb sameb end if e return end
 				end
 			end
 			i 1 i32.add m i32.and =i
@@ -40,36 +125,48 @@ func afind a:&arr s:&bytes h:i32 -> i32
 	-1
 end
 
-# makes room for one more entry, dropping deleted ones when it has to move them
+# makes idx again, big enough for one more entry
+func aindex a:&arr
+	local cap:i32 n:i32 m:i32 i:i32 h:i32 idx:?ints
+	a struct.get arr n =n
+	16 =cap
+	while cap n 1 i32.add 2 i32.mul i32.lt_s do cap 2 i32.mul =cap end
+	cap array.new_default ints =idx
+	cap 1 i32.sub =m
+	while i n i32.lt_s do
+		a struct.get arr ks i array.get blist nonnull if
+			a struct.get arr hs i array.get ints m aslotof =h
+			while idx h array.get ints do
+				h 1 i32.add m i32.and =h
+			end
+			idx h i 1 i32.add array.set ints
+		end
+		inc i
+	end
+	a idx struct.set arr idx
+end
+
+# makes room for one more entry. When ks is full the entries move to new arrays, dropping deleted ones
 func aroom a:&arr
-	local cap:i32 n:i32 ks:?blist vs:?vals hs:?ints idx:?ints
-	local i:i32 j:i32 m:i32 h:i32 k:?bytes
+	local cap:i32 n:i32 ks:?blist vs:?vals hs:?ints i:i32 j:i32 k:?bytes
 	a struct.get arr ks nonnull if
-		a struct.get arr n a struct.get arr ks array.len i32.lt_s if return end
+		a struct.get arr n a struct.get arr ks array.len i32.lt_s if
+			a struct.get arr n 1 i32.add 2 i32.mul a struct.get arr idx array.len i32.le_s if return end
+			a aindex
+			return
+		end
 	end
-	# a power of 2 at least twice live, so slot numbers can wrap with an and
-	8 =cap
-	while cap a struct.get arr live 2 i32.mul i32.lt_s do
-		cap 2 i32.mul =cap
-	end
+	a struct.get arr live 2 i32.mul 8 i32.add =cap
 	cap array.new_default blist =ks
 	cap array.new_default vals =vs
 	cap array.new_default ints =hs
-	cap 2 i32.mul array.new_default ints =idx
-	cap 2 i32.mul 1 i32.sub =m
 	a struct.get arr n =n
 	while i n i32.lt_s do
 		a struct.get arr ks i array.get blist =k
 		k nonnull if
 			ks j k array.set blist
 			vs j a struct.get arr vs i array.get vals array.set vals
-			a struct.get arr hs i array.get ints =h
-			hs j h array.set ints
-			h m i32.and =h
-			while idx h array.get ints do
-				h 1 i32.add m i32.and =h
-			end
-			idx h j 1 i32.add array.set ints
+			hs j a struct.get arr hs i array.get ints array.set ints
 			inc j
 		end
 		inc i
@@ -77,15 +174,15 @@ func aroom a:&arr
 	a ks struct.set arr ks
 	a vs struct.set arr vs
 	a hs struct.set arr hs
-	a idx struct.set arr idx
 	a j struct.set arr n
+	a aindex
 end
 
-# a[s] = v, with room made by aroom & aslot set by afind
-func aadd a:&arr s:&bytes h:i32 v:?val
+# adds the key as entry n, with value v. aroom & then afind must come first, afind setting aslot
+func aadd a:&arr h:i32 v:?val
 	local e:i32
 	a struct.get arr n =e
-	a struct.get arr ks e s array.set blist
+	a struct.get arr ks e kbytes array.set blist
 	a struct.get arr vs e v array.set vals
 	a struct.get arr hs e h array.set ints
 	a struct.get arr idx aslot e 1 i32.add array.set ints
@@ -102,48 +199,49 @@ func aclear a:&arr
 	a 0 struct.set arr live
 end
 
-# What generated code calls. Arrays come as vals, keys as vals turned into strings
+# What generated code calls. Arrays come as vals, keys as vals
+
+# entry of a[k], which makes it when it isn't there
+func aref av:?val k:?val -> i32
+	local a:&arr h:i32 e:i32
+	av ref.cast &arr =a
+	k akey =h
+	a aroom
+	a h afind =e
+	e 0 i32.ge_s if e return end
+	a struct.get arr n =e
+	a h ref.null val aadd
+	e
+end
 
 # a[k], which makes it when it isn't there
 func aget av:?val k:?val -> ?val
-	local a:&arr s:&bytes h:i32 e:i32
-	av ref.cast &arr =a
-	k tostr =s
-	s hashb =h
-	a aroom
-	a s h afind =e
-	e 0 i32.ge_s if a struct.get arr vs e array.get vals return end
-	a s h ref.null val aadd
-	ref.null val
+	av av k aref aat
 end
 
 func aset av:?val k:?val v:?val
-	local a:&arr s:&bytes h:i32 e:i32
-	av ref.cast &arr =a
-	k tostr =s
-	s hashb =h
-	a aroom
-	a s h afind =e
-	e 0 i32.ge_s if
-		a struct.get arr vs e v array.set vals
-		return
-	end
-	a s h v aadd
+	av av k aref v aput
+end
+
+# value & set value of entry e, from aref. Nothing may add to or delete from the array in between,
+# as that can move entries. a[k] += v & a[k]++ use these so they look k up once
+func aat av:?val e:i32 -> ?val
+	av ref.cast &arr struct.get arr vs e array.get vals
+end
+func aput av:?val e:i32 v:?val
+	av ref.cast &arr struct.get arr vs e v array.set vals
 end
 
 # k in a
 func ain av:?val k:?val -> i32
-	local s:&bytes
-	k tostr =s
-	av ref.cast &arr s s hashb afind 0 i32.ge_s
+	av ref.cast &arr k akey afind 0 i32.ge_s
 end
 
 # delete a[k]
 func adel av:?val k:?val
-	local a:&arr s:&bytes e:i32
+	local a:&arr e:i32
 	av ref.cast &arr =a
-	k tostr =s
-	a s s hashb afind =e
+	a k akey afind =e
 	e 0 i32.lt_s if return end
 	a struct.get arr ks e ref.null bytes array.set blist
 	a struct.get arr vs e ref.null val array.set vals

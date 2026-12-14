@@ -22,7 +22,7 @@ header imp {
 	printval printvals printofs printors rtexit rtnext rtnextfile unw fdiv fmod fpow
 	fsin fcos fatan2 fexp flog brand bsrand
 	bsprintf bprintf blength bsubstr bindex btolower btoupper
-	aget aset ain adel aclr akeys alen
+	aget aset ain adel aclr akeys alen aref aat aput
 	rxk rxv rmatch bmatch bsub subres bsplit bsplitre
 	bgetline bgetres oredir odone bsystem bclose bfflush sparr
 }

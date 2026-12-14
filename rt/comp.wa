@@ -175,6 +175,8 @@ func newk -> i32
 	inc ntk
 end
 func freef dec ntf end
+# whether scratch local t is an i32, which is how an element's t from lprep with ref is told apart
+func isref t:i32 -> i32 t lbase NTMP 2 i32.mul i32.add i32.sub NTMP i32.lt_u end
 func freev dec ntv end
 func freei dec nti end
 func freek dec ntk end
@@ -866,7 +868,7 @@ func cgetline n:?node -> i32
 	get n a =v
 	# var's field number or key is made first, even when nothing is read, as gawk does
 	-1 =t
-	v nonnull if v lprep =t end
+	v nonnull if v 0 lprep =t end
 	op if get n b K_VAL cx else enull end
 	op T_LT i32.eq if -> i32 1 else op T_PIPE i32.eq then -> i32 2 else 0 end econst
 	v nonnull econst
@@ -879,7 +881,7 @@ func cgetline n:?node -> i32
 		W_IF eopen drop
 		v t lsetpre
 		imp_bgetres ecall
-		v lset
+		v t lset
 		v t lfree
 		eend
 		W_LOCAL_GET s elocal
@@ -902,7 +904,7 @@ func csub n:?node
 	end
 	tg islvalue =lv
 	-1 =t
-	lv if tg lprep =t end
+	lv if tg 0 lprep =t end
 	a crx
 	get a next K_VAL cx
 	lv if tg t lget else tg K_VAL cx end
@@ -916,7 +918,7 @@ func csub n:?node
 		W_IF eopen drop
 		tg t lsetpre
 		imp_subres ecall
-		tg lset
+		tg t lset
 		eend
 	else
 		W_DROP e1
@@ -1019,10 +1021,19 @@ func cbinary n:?node -> i32
 end
 
 # Lvalues: a name, a field or an array element. A field's number is computed once into scratch f64 t,
-# an element's key into scratch ?val t
-func lprep n:?node -> i32
+# an element's key into scratch ?val t. With ref an element is looked up now, its entry number going
+# into scratch i32 t, for when no awk code runs before it's set: a[k] += v & a[k]++
+func lprep n:?node ref:i32 -> i32
 	local t:i32
 	get n kind N_INDEX i32.eq if
+		ref if
+			get n a carr
+			get n b ckey
+			imp_aref ecall
+			newi =t
+			W_LOCAL_SET t elocal
+			t return
+		end
 		get n b ckey
 		newv =t
 		W_LOCAL_SET t elocal
@@ -1054,6 +1065,11 @@ func lget n:?node t:i32
 	end
 	get n kind N_INDEX i32.eq if
 		get n a carr
+		t isref if
+			W_LOCAL_GET t elocal
+			imp_aat ecall
+			return
+		end
 		t 0 i32.lt_s if get n b ckey else W_LOCAL_GET t elocal end
 		imp_aget ecall
 		return
@@ -1089,14 +1105,14 @@ func lsetpre n:?node t:i32
 	k 0 i32.ge_s if k econst end
 end
 # stores the value
-func lset n:?node
+func lset n:?node t:i32
 	local k:i32
 	get n kind N_FIELD i32.eq if
 		imp_setfield ecall
 		return
 	end
 	get n kind N_INDEX i32.eq if
-		imp_aset ecall
+		t isref if -> i32 imp_aput else imp_aset end ecall
 		return
 	end
 	get n str paramof =k
@@ -1112,7 +1128,10 @@ func lset n:?node
 end
 func lfree n:?node t:i32
 	t 0 i32.lt_s if return end
-	get n kind N_INDEX i32.eq if freev return end
+	get n kind N_INDEX i32.eq if
+		t isref if freei else freev end
+		return
+	end
 	freef
 end
 
@@ -1176,7 +1195,7 @@ func cassign n:?node want:i32 -> i32
 		newf =f
 		W_LOCAL_SET f elocal
 	end
-	get n a lprep =t
+	get n a 1 lprep =t
 	get n a t lsetpre
 	op T_ASSIGN i32.eq if
 		W_LOCAL_GET v elocal
@@ -1190,7 +1209,7 @@ func cassign n:?node want:i32 -> i32
 	want K_NONE i32.eq i32.eqz if
 		W_LOCAL_TEE v elocal
 	end
-	get n a lset
+	get n a t lset
 	want K_NONE i32.eq i32.eqz if
 		W_LOCAL_GET v elocal
 	end
@@ -1205,7 +1224,7 @@ end
 func cincr n:?node want:i32 -> i32
 	local t:i32 f:i32 post:i32
 	get n kind N_POST i32.eq =post
-	get n a lprep =t
+	get n a 1 lprep =t
 	get n a t lsetpre
 	get n a t lget
 	imp_tonum ecall
@@ -1215,7 +1234,7 @@ func cincr n:?node want:i32 -> i32
 	get n op T_INCR i32.eq if -> i32 W_F64_ADD else W_F64_SUB end e1
 	post i32.eqz if W_LOCAL_TEE f elocal end
 	imp_mknum ecall
-	get n a lset
+	get n a t lset
 	want K_NONE i32.eq if
 		freef
 		get n a t lfree
@@ -1417,7 +1436,7 @@ func cforin n:?node
 	W_LOCAL_GET ka elocal
 	W_LOCAL_GET ki elocal
 	W_GC e1 W_ARRAY_GET e1 typeidx vals euleb
-	get n a lset
+	get n a -1 lset
 	W_LOCAL_GET ki elocal
 	1 econst
 	W_I32_ADD e1
