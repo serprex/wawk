@@ -25,6 +25,7 @@ header imp {
 	aget aset ain adel aclr akeys alen aref aat aput
 	rxk rxv rmatch bmatch bsub subres bsplit bsplitre
 	bgetline bgetres oredir odone bsystem bclose bfflush sparr
+	concatn cmpn cmps fbat fbs fbint fmt1 fbstr fbout
 }
 include "comp.wa"
 

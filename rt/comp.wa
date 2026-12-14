@@ -33,6 +33,7 @@ const W_F64_MUL 0xa2
 const W_F64_CONVERT_I32_U 0xb8
 const W_REF_NULL 0xd0
 const W_REF_IS_NULL 0xd1
+const W_REF_AS_NON_NULL 0xd4
 const W_I32_ADD 0x6a
 const W_I32_GE_S 0x4e
 const W_I32_GT_S 0x4a
@@ -42,6 +43,7 @@ const W_ARRAY_GET 11
 const W_ARRAY_LEN 15
 const W_GC 0xfb
 const W_ARRAY_NEW_FIXED 8
+const W_REF_I31 0x1c
 const W_EMPTY 0x40
 const W_I32 0x7f
 const W_F64 0x7c
@@ -219,6 +221,49 @@ func globalof s:?bytes -> i32
 	s findglobal =k
 	k 0 i32.ge_s if k return end
 	s addglobal
+end
+
+# Constants are globals with no name too, set by the module's start function (cstart).
+# gkind of one is G_KV for a value or G_KRX for a regex, plus 4 times its number in kv.
+# A range pattern's global has 0
+const G_KV 1
+const G_KRX 2
+# the global of constant v as kind k: one made before for the same value, else a new one
+func kglobal v:?eq k:i32 -> i32
+	local i:i32 g:i32
+	while i ng i32.lt_s do
+		gnames i array.get blist ref.is_null if
+			gkind i array.get ints =g
+			g 3 i32.and k i32.eq if
+				kv g 2 i32.shr_u array.get vals v samek if i return end
+			end
+		end
+		inc i
+	end
+	ref.null bytes addglobal =g
+	gkind g v addkonst 2 i32.shl k i32.or array.set ints
+	g
+end
+# whether constants a & b are the same: strings with the same bytes, or numbers with the same bits
+func samek a:?eq b:?eq -> i32
+	a ref.test &str b ref.test &str i32.ne if 0 return end
+	a ref.test &str if a tostr b tostr sameb return end
+	a tonum i64.reinterpret_f64 b tonum i64.reinterpret_f64 i64.eq
+end
+# pushes string constant s, a ?val
+func ekstr s:?bytes s ref.as_non_null struct.new str ekv end
+# pushes constant v, a ?val
+func ekv v:?eq W_GLOBAL_GET v G_KV kglobal elocal end
+# pushes number x as a ?val: an i31 when mknum would make one, else a constant
+func eknum x:f64
+	local v:?eq
+	x mknum =v
+	v ref.test &i31 if
+		v ref.cast &i31 i31.get_s econst
+		W_GC e1 W_REF_I31 e1
+		return
+	end
+	v ekv
 end
 
 # Awk functions: the N_FUNC items of the program, counted in order
@@ -517,8 +562,11 @@ func conv have:i32 want:i32
 		imp_tobool ecall
 		return
 	end
+	want K_VAL i32.eq if
+		W_GC e1 W_REF_I31 e1
+		return
+	end
 	W_F64_CONVERT_I32_U e1
-	want K_VAL i32.eq if imp_mknum ecall end
 end
 
 func eblocktype k:i32
@@ -533,14 +581,8 @@ func cnat n:?node want:i32 -> i32
 	local k:i32 op:i32 t:i32
 	get n kind =k
 	get n op =op
+	n isknum if n want ekonst return end
 	switch k
-	case N_NUM
-		get n num efconst
-		K_NUM return
-	case N_STR
-		get n str addkonst econst
-		imp_konst ecall
-		K_VAL return
 	case N_GROUP
 		get n a struct.get node next nonnull if n cerr "a list in ( ) only goes before in" end
 		get n a want cnat return
@@ -570,10 +612,18 @@ func cnat n:?node want:i32 -> i32
 		get n a K_NUM cx
 		op T_SUB i32.eq if W_F64_NEG e1 end
 		K_NUM return
+	# a b c..: all the parts, then one concatn, or concat when there are 2
 	case N_CONCAT
-		get n a K_VAL cx
-		get n b K_VAL cx
-		imp_concat ecall
+		n cparts =t
+		t 2 i32.eq if
+			imp_concat ecall
+			K_VAL return
+		end
+		W_GC e1
+		W_ARRAY_NEW_FIXED e1
+		typeidx vals euleb
+		t euleb
+		imp_concatn ecall
 		K_VAL return
 	case N_BINARY n cbinary return
 	case N_IN
@@ -595,6 +645,105 @@ func cnat n:?node want:i32 -> i32
 	n unsupported
 	unreachable
 end
+
+# pushes the parts of concatenation n, giving how many
+func cparts n:?node -> i32
+	get n kind N_CONCAT i32.ne if
+		n K_VAL cx
+		1 return
+	end
+	get n a cparts get n b cparts i32.add
+end
+
+# Constants: numbers, strings, + - ! of a constant, & arithmetic of constants.
+# They're worked out when compiling, by kval & kbool
+func isknum n:?node -> i32
+	local k:i32 op:i32
+	get n kind =k
+	get n op =op
+	k N_NUM i32.eq k N_STR i32.eq i32.or if 1 return end
+	k N_GROUP i32.eq if
+		get n a struct.get node next nonnull if 0 return end
+		get n a isknum return
+	end
+	k N_UNARY i32.eq if get n a isknum return end
+	# + - * / % ^, not / or % by 0, which is an error when it runs
+	k N_BINARY i32.eq op T_ADD i32.sub 6 i32.lt_u i32.and if
+		get n a isknum i32.eqz if 0 return end
+		get n b isknum i32.eqz if 0 return end
+		op T_DIV i32.eq op T_MOD i32.eq i32.or if get n b kval 0.0 f64.ne return end
+		1 return
+	end
+	0
+end
+# constant n's number
+func kval n:?node -> f64
+	local k:i32 op:i32 x:f64 y:f64
+	get n kind =k
+	get n op =op
+	k N_NUM i32.eq if get n num return end
+	k N_STR i32.eq if
+		get n str numprefix drop
+		numv return
+	end
+	k N_GROUP i32.eq if get n a kval return end
+	k N_UNARY i32.eq if
+		op T_NOT i32.eq if get n a kbool i32.eqz f64.convert_i32_u return end
+		get n a kval =x
+		op T_SUB i32.eq if x f64.neg return end
+		x return
+	end
+	get n a kval =x
+	get n b kval =y
+	switch op
+	case T_ADD x y f64.add return
+	case T_SUB x y f64.sub return
+	case T_MUL x y f64.mul return
+	case T_DIV x y f64.div return
+	case T_MOD x y hostfmod return
+	end
+	x y hostpow
+end
+# constant n's truth: a string's is whether it isn't "", even "0"
+func kbool n:?node -> i32
+	get n kind N_STR i32.eq if get n str array.len 0 i32.ne return end
+	get n kind N_GROUP i32.eq if get n a kbool return end
+	n kval 0.0 f64.ne
+end
+# whether n is a constant that's true
+func ktrue n:?node -> i32
+	n isknum if n kbool return end
+	0
+end
+# pushes constant n as want asks, giving what it left
+func ekonst n:?node want:i32 -> i32
+	want K_NONE i32.eq if K_NONE return end
+	want K_BOOL i32.eq if
+		n kbool econst
+		K_BOOL return
+	end
+	want K_VAL i32.eq if
+		n unparen =n
+		get n kind N_STR i32.eq if get n str ekstr else n kval eknum end
+		K_VAL return
+	end
+	n kval efconst
+	K_NUM
+end
+# n without ( ) around it
+func unparen n:?node -> ?node
+	loop $l
+		get n kind N_GROUP i32.eq if
+			get n a struct.get node next ref.is_null if
+				get n a =n
+				br $l
+			end
+		end
+	end
+	n
+end
+# whether n is a string constant, maybe in ( )
+func isstrk n:?node -> i32 n unparen struct.get node kind N_STR i32.eq end
 
 # how long a list is
 func listlen a:?node -> i32
@@ -668,7 +817,7 @@ func argcount n:?node lo:i32 hi:i32
 end
 
 func cbuiltin n:?node -> i32
-	local op:i32 a:?node
+	local op:i32 a:?node k:i32
 	get n op =op
 	get n a =a
 	switch op
@@ -788,6 +937,13 @@ func cbuiltin n:?node -> i32
 		K_NUM return
 	case B_SPRINTF
 		n 1 1000000 argcount
+		a cfmt =k
+		k 0 i32.ge_s if
+			W_LOCAL_GET k elocal
+			imp_fbstr ecall
+			freei
+			K_VAL return
+		end
 		a carray
 		imp_bsprintf ecall
 		K_VAL return
@@ -921,7 +1077,7 @@ func cmpidx t:i32 -> i32
 end
 
 func cbinary n:?node -> i32
-	local op:i32 c:i32
+	local op:i32 c:i32 f:i32 t:i32
 	get n op =op
 	op T_AND i32.eq op T_OR i32.eq i32.or if
 		get n a K_BOOL cx
@@ -962,11 +1118,32 @@ func cbinary n:?node -> i32
 			c 0x61 i32.add e1
 			K_BOOL return
 		end
-		get n a K_VAL cx
-		get n b K_VAL cx
-		imp_cmp ecall
+		# one side a number: cmpn, with the number not boxed. When it's on the left,
+		# it's kept in scratch f till the right side has run, & the compare goes the other way round.
+		# A string constant: cmps, which knows both are compared as strings
+		imp_cmp =t
+		get n b isnumexpr if
+			get n a K_VAL cx
+			get n b K_NUM cx
+			imp_cmpn =t
+		else get n a isnumexpr then
+			get n a K_NUM cx
+			newf =f
+			W_LOCAL_SET f elocal
+			get n b K_VAL cx
+			W_LOCAL_GET f elocal
+			freef
+			imp_cmpn =t
+			# lt & gt change places, so do le & ge
+			c 2 i32.ge_s if c 1 i32.xor =c end
+		else
+			get n a K_VAL cx
+			get n b K_VAL cx
+			get n a isstrk get n b isstrk i32.or if imp_cmps =t end
+		end
+		t ecall
+		# i32 eq ne lt_s gt_s le_s ge_s, of what cmp gives & 0
 		0 econst
-		# i32 eq ne lt_s gt_s le_s ge_s
 		c 2 i32.ge_s if -> i32 c 2 i32.mul 0x44 i32.add else c 0x46 i32.add end e1
 		K_BOOL return
 	end
@@ -1124,12 +1301,12 @@ end
 # pushes the regex of n: a literal's is compiled now, so a bad one is found before running.
 # Its DFA is started now too: want is 1 for ~, which only asks whether it matches, 0 for where
 func crx n:?node want:i32
-	local k:i32
+	local g:i32
 	get n kind N_REGEX i32.eq if
-		get n str addkonst =k
-		k rxk want rxpre
-		k econst
-		imp_rxk ecall
+		get n str ref.as_non_null struct.new str G_KRX kglobal =g
+		gkind g array.get ints 2 i32.shr_u rxk want rxpre
+		W_GLOBAL_GET g elocal
+		W_REF_AS_NON_NULL e1
 		return
 	end
 	n K_VAL cx
@@ -1247,6 +1424,15 @@ func cstmt n:?node
 	case N_PRINT n cprint return
 	case N_PRINTF
 		n credir =t
+		get n a cfmt =c
+		c 0 i32.ge_s if
+			n t predir
+			W_LOCAL_GET c elocal
+			imp_fbout ecall
+			freei
+			n t pdone
+			return
+		end
 		get n a carray
 		n t predir
 		imp_bprintf ecall
@@ -1265,9 +1451,11 @@ func cstmt n:?node
 	case N_WHILE
 		W_BLOCK eopen =b
 		W_LOOP eopen =c
-		get n a K_BOOL cx
-		W_I32_EQZ e1
-		W_BR_IF b ebr
+		get n a ktrue i32.eqz if
+			get n a K_BOOL cx
+			W_I32_EQZ e1
+			W_BR_IF b ebr
+		end
 		get n b b c cbody
 		W_BR c ebr
 		eend
@@ -1279,8 +1467,12 @@ func cstmt n:?node
 		W_BLOCK eopen =c
 		get n a b c cbody
 		eend
-		get n b K_BOOL cx
-		W_BR_IF top ebr
+		get n b ktrue if
+			W_BR top ebr
+		else
+			get n b K_BOOL cx
+			W_BR_IF top ebr
+		end
 		eend
 		eend
 		return
@@ -1289,9 +1481,11 @@ func cstmt n:?node
 		W_BLOCK eopen =b
 		W_LOOP eopen =top
 		get n b nonnull if
-			get n b K_BOOL cx
-			W_I32_EQZ e1
-			W_BR_IF b ebr
+			get n b ktrue i32.eqz if
+				get n b K_BOOL cx
+				W_I32_EQZ e1
+				W_BR_IF b ebr
+			end
 		end
 		W_BLOCK eopen =c
 		get n d b c cbody
@@ -1406,6 +1600,134 @@ func hascall n:?node -> i32
 	0
 end
 
+# printf & sprintf with a string constant as the format are split when compiling: the text & each spec
+# are appended to fb in turn, by fbs, fbint for a plain %d or %i, or fmt1 with the spec's parts.
+# Gives the scratch i32 holding where in fb they start, or -1 when that can't be done, having emitted
+# nothing: a spec has a * or a bad conversion, there are fewer args than specs, or an arg has a call,
+# which could print or use fb. Then all the args run before any is formatted, as before
+func cfmt a:?node -> i32
+	local at:i32 k:i32 f:?bytes
+	a isstrk i32.eqz if -1 return end
+	a unparen struct.get node str =f
+	get a next hascall if -1 return end
+	f 0 ref.null node fmtsplit =k
+	k 0 i32.lt_s k get a next listlen i32.gt_s i32.or if -1 return end
+	imp_fbat ecall
+	newi =at
+	W_LOCAL_SET at elocal
+	f 1 get a next fmtsplit drop
+	# args no spec takes still run
+	get a next =a
+	while a nonnull do
+		k if dec k else a K_NONE cx end
+		get a next =a
+	end
+	at
+end
+# goes through format f, giving how many specs it has, or -1 when cfmt can't do it.
+# With emit, emits each piece too, the specs taking args a in turn
+func fmtsplit f:?bytes emit:i32 a:?node -> i32
+	local i:i32 st:i32 n:i32 j:i32 r:i32
+	f array.len =n
+	while i n i32.lt_s do
+		f i array.get_u bytes '%' i32.ne if
+			inc i
+		else f i 1 i32.add n byteat '%' i32.eq then
+			# %% is a % of text, which ends this piece
+			emit if f st i 1 i32.add efmttext end
+			i 2 i32.add =i
+			i =st
+		else
+			f i 1 i32.add fspec =j
+			j 0 i32.lt_s if -1 return end
+			emit if
+				f st i efmttext
+				a efmtspec
+				get a next =a
+			end
+			inc r
+			j =i
+			i =st
+		end
+	end
+	emit if f st n efmttext end
+	r
+end
+# text from..to of f
+func efmttext f:?bytes from:i32 to:i32
+	to from i32.gt_s if
+		f from to from i32.sub slice ekstr
+		imp_fbs ecall
+	end
+end
+# the spec fspec read, of arg a
+func efmtspec a:?node
+	fflags fwidth i32.or fprec 0 i32.ge_s i32.or i32.eqz if
+		fconv 's' i32.eq if
+			a K_VAL cx
+			imp_fbs ecall
+			return
+		end
+		fconv 'd' i32.eq fconv 'i' i32.eq i32.or if
+			a K_NUM cx
+			imp_fbint ecall
+			return
+		end
+	end
+	a K_VAL cx
+	fconv econst
+	fflags econst
+	fwidth econst
+	fprec econst
+	imp_fmt1 ecall
+end
+# a printf spec of f from i, just after its %, as format reads it: flags into fflags, width fwidth,
+# precision fprec (-1 for none) & letter fconv. Gives where it ends, or -1 for a bad letter, which a * is
+global fflags mut i32
+global fwidth mut i32
+global fprec mut i32
+global fconv mut i32
+func fspec f:?bytes i:i32 -> i32
+	local n:i32 k:i32
+	f array.len =n
+	0 =fflags
+	loop $f
+		f i n byteat flagof =k
+		k if
+			fflags k i32.or =fflags
+			inc i
+			br $f
+		end
+	end
+	f i fdigs =i
+	snum =fwidth
+	-1 =fprec
+	f i n byteat '.' i32.eq if
+		f i 1 i32.add fdigs =i
+		snum =fprec
+	end
+	while f i n byteat islenc do inc i end
+	f i n byteat =fconv
+	fconv isconv i32.eqz if -1 return end
+	i 1 i32.add
+end
+# the number in the digits of f from i, into snum, at most 1000000 as in fnum. Gives where they end
+global snum mut i32
+func fdigs f:?bytes i:i32 -> i32
+	local c:i32
+	0 =snum
+	loop $l
+		f i f array.len byteat =c
+		c isdigit if
+			snum 10 i32.mul c '0' i32.sub i32.add =snum
+			snum 1000000 i32.gt_s if 1000000 =snum end
+			inc i
+			br $l
+		end
+	end
+	i
+end
+
 # print & printf > >> |: the destination is made first, into scratch ?val t,
 # & output goes to it from predir to pdone. -1 when there's no redirect
 func credir n:?node -> i32
@@ -1469,7 +1791,7 @@ func caction n:?node
 end
 
 func cmain n:?node
-	get n a ref.is_null if
+	get n a ref.is_null if -> i32 1 else get n a ktrue end if
 		get n b caction
 		return
 	end
@@ -1598,6 +1920,26 @@ func csetvar
 	at epatch
 end
 
+# the module's start function, which sets the constants' globals
+func cstart
+	local at:i32 i:i32 k:i32
+	ereserve =at
+	0 euleb
+	while i ng i32.lt_s do
+		gkind i array.get ints =k
+		gnames i array.get blist ref.is_null if
+			k 3 i32.and if
+				k 2 i32.shr_u econst
+				k 3 i32.and G_KV i32.eq if -> i32 imp_konst else imp_rxk end ecall
+				W_GLOBAL_SET i elocal
+			end
+		end
+		inc i
+	end
+	W_END e1
+	at epatch
+end
+
 func esection id:i32 -> i32
 	id e1
 	ereserve
@@ -1642,6 +1984,7 @@ func compile -> i32
 		inc i
 	end
 	csetvar
+	cstart
 	eb =code
 	elen =codelen
 	1024 array.new_default bytes =eb
@@ -1679,7 +2022,7 @@ func compile -> i32
 	0 datalen imp_imports array.new_data bytes imp_imports datalen imp_imports ebytes
 	at epatch
 	3 esection =at
-	nf 4 i32.add euleb
+	nf 5 i32.add euleb
 	typeidx fv euleb
 	typeidx fv euleb
 	typeidx fv euleb
@@ -1689,6 +2032,7 @@ func compile -> i32
 		inc i
 	end
 	typeidx fset euleb
+	typeidx fv euleb
 	at epatch
 	ng if
 		6 esection =at
@@ -1696,8 +2040,17 @@ func compile -> i32
 		0 =i
 		while i ng i32.lt_s do
 			gnames i array.get blist ref.is_null if
-				W_I32 e1 1 e1
-				0 econst
+				gkind i array.get ints 3 i32.and =k
+				k i32.eqz if
+					W_I32 e1 1 e1
+					0 econst
+				else k G_KV i32.eq then
+					evalty 1 e1
+					enull
+				else
+					W_REFNULL e1 typeidx rx esleb 1 e1
+					W_REF_NULL e1 typeidx rx esleb
+				end
 			else
 				evalty 1 e1
 				gkind i array.get ints V_ARRAY i32.eq if
@@ -1719,8 +2072,11 @@ func compile -> i32
 	strlit bytes "end" estr 0 e1 imp_count 2 i32.add euleb
 	strlit bytes "setvar" estr 0 e1 imp_count 3 i32.add nf i32.add euleb
 	at epatch
+	8 esection =at
+	imp_count 4 i32.add nf i32.add euleb
+	at epatch
 	10 esection =at
-	nf 4 i32.add euleb
+	nf 5 i32.add euleb
 	code codelen ebytes
 	at epatch
 	eb elen memput

@@ -46,12 +46,21 @@ func putc c:i32
 	inc outlen
 end
 
-func puts s:?bytes
-	local i:i32
-	while i s array.len i32.lt_s do
-		s i array.get_u bytes putc
-		inc i
+# copies s[i..n) to out, as much as fits each time, flushing when it's full
+func putrange s:?bytes i:i32 n:i32
+	local k:i32
+	while i n i32.lt_s do
+		outlen out array.len i32.ge_s if flush end
+		out array.len outlen i32.sub =k
+		n i i32.sub k i32.lt_s if n i i32.sub =k end
+		out outlen s i k array.copy bytes bytes
+		outlen k i32.add =outlen
+		i k i32.add =i
 	end
+end
+
+func puts s:?bytes
+	s 0 s array.len putrange
 end
 
 func putint n:i32

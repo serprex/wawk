@@ -72,6 +72,19 @@ func cmp a:?eq b:?eq -> i32
 	end
 	a tostr b tostr bytescmp
 end
+# cmp of v & number x, without boxing x
+func cmpn v:?eq x:f64 -> i32
+	local y:f64
+	v isnumv if
+		v tonum =y
+		y x f64.lt if -1 return end
+		y x f64.gt if 1 return end
+		0 return
+	end
+	v tostr x numtostr bytescmp
+end
+# cmp of v & a string constant k, which always compare as strings
+func cmps v:?eq k:?eq -> i32 v tostr k tostr bytescmp end
 
 func bytescmp a:&bytes b:&bytes -> i32
 	local i:i32 n:i32 c:i32 d:i32
@@ -97,19 +110,39 @@ func concat a:?eq b:?eq -> ?eq
 	r x array.len y 0 y array.len array.copy bytes bytes
 	r struct.new str
 end
+# a b c..: all the parts joined at once. Each part's text is put back in a, which is made for this call
+func concatn a:?vals -> ?eq
+	local i:i32 n:i32 s:&bytes r:&bytes
+	while i a array.len i32.lt_s do
+		a i array.get vals tostr =s
+		a i s array.set vals
+		n s array.len i32.add =n
+		inc i
+	end
+	n array.new_default bytes =r
+	0 =n
+	0 =i
+	while i a array.len i32.lt_s do
+		a i array.get vals ref.cast &bytes =s
+		r n s 0 s array.len array.copy bytes bytes
+		n s array.len i32.add =n
+		inc i
+	end
+	r struct.new str
+end
 
-# string constants of the program, comp fills these in
+# constants of the program, strings & numbers, comp fills these in
 global kv mut ?vals
 global nk mut i32
 func konst k:i32 -> ?eq kv k array.get vals end
-func addkonst s:?bytes -> i32
+func addkonst v:?eq -> i32
 	local nb:?vals
 	nk kv array.len i32.ge_s if
 		nk 2 i32.mul array.new_default vals =nb
 		nb 0 kv 0 nk array.copy vals vals
 		nb =kv
 	end
-	kv nk s ref.as_non_null struct.new str array.set vals
+	kv nk v array.set vals
 	inc nk
 	nk 1 i32.sub
 end
