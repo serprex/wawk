@@ -1,107 +1,39 @@
-// Loads wawk.wasm. The host only moves bytes: source & args into memory, output out through write,
-// input in through read. It also instantiates the module compile makes for the program.
-// Commands run to the end when started, as node can only wait on them that way: a command read by
-// getline runs when opened & its output is kept, one printed to gets all its input when closed
-import fs from 'node:fs';
-import os from 'node:os';
-import { spawnSync } from 'node:child_process';
+// Loads wawk.wasm, in node or a browser, with a host that only moves bytes.
+// hostio.js has the host for node, ui.js the one for a browser. A host has:
+//   write(fd, bytes)  bytes is a view into wasm memory, copy it to keep it
+//   read(fd, bytes) -> how many bytes it filled, 0 at the end, -1 on an error
+//   open(name, kind) -> fd or -1. kind: 0 < file, 1 > file, 2 >> file, 3 | cmd, 4 cmd |
+//   close(fd) -> status
+//   system(cmd) -> status
+//   env() -> bytes of name=value\0 ..
+// A host func throws Fail to stop wasm after writing an error.
+export class Fail extends Error {}
 
-class Fail extends Error {}
+const dec = new TextDecoder();
+const wasmurl = new URL('wawk.wasm', import.meta.url);
+const isnode = typeof process !== 'undefined' && process.versions && process.versions.node;
+// compiled once, each load instantiates it afresh
+const wasm = isnode ?
+	// node has fetch too, but it can't fetch file: urls
+	import('node:fs/promises').then(fs => fs.readFile(wasmurl)).then(b => WebAssembly.compile(b)) :
+	WebAssembly.compileStreaming(fetch(wasmurl));
 
-export default async function load(write = (fd, bytes) => fs.writeSync(fd, bytes)) {
-	const wasm = fs.readFileSync(new URL('wawk.wasm', import.meta.url));
+export default async function load(host) {
 	let mem;
 	const bytes = (ptr, len) => new Uint8Array(mem.buffer, ptr, len);
-	const text = (ptr, len) => Buffer.from(bytes(ptr, len)).toString();
-	// commands by handle, numbered from 1<<20 to stay clear of fds.
-	// { cmd, chunks } for output to one, { out, pos, status } for input from one
-	const pipes = new Map();
-	let npipe = 1 << 20;
-	// runs cmd in sh with input, or our stdin, & writes its output. Gives its exit status
-	const sh = (cmd, input) => {
-		const r = spawnSync('/bin/sh', ['-c', cmd], {
-			input,
-			stdio: [input === undefined ? 'inherit' : 'pipe', 'pipe', 'inherit'],
-			maxBuffer: Infinity,
-		});
-		if (r.error) return { out: Buffer.alloc(0), status: -1 };
-		const status = r.status ?? 256 + (os.constants.signals[r.signal] ?? 0);
-		return { out: r.stdout, status };
-	};
-	const { instance } = await WebAssembly.instantiate(wasm, {
+	const text = (ptr, len) => dec.decode(bytes(ptr, len));
+	const instance = await WebAssembly.instantiate(await wasm, {
 		host: {
-			// a failed write, such as EPIPE or a full disk, is an error, so the exit status is 2
-			write(fd, ptr, len) {
-				const p = pipes.get(fd);
-				try {
-					if (p) p.chunks.push(bytes(ptr, len).slice());
-					else if (fd <= 2) write(fd, bytes(ptr, len).slice());
-					else fs.writeSync(fd, bytes(ptr, len));
-				} catch (e) {
-					try {
-						fs.writeSync(2, `wawk: write error: ${e.code ?? e.message}\n`);
-					} catch {}
-					throw new Fail();
-				}
-			},
+			write: (fd, ptr, len) => host.write(fd, bytes(ptr, len)),
 			// wasm has written the error, unwind out of it
 			fail() {
 				throw new Fail();
 			},
-			read(fd, ptr, len) {
-				const p = pipes.get(fd);
-				if (p) {
-					const n = Math.min(len, p.out.length - p.pos);
-					bytes(ptr, n).set(p.out.subarray(p.pos, p.pos + n));
-					p.pos += n;
-					return n;
-				}
-				try {
-					return fs.readSync(fd, bytes(ptr, len));
-				} catch (e) {
-					if (e.code === 'EOF') return 0;
-					if (e.code === 'EAGAIN') return fs.readSync(fd, bytes(ptr, len));
-					return -1;
-				}
-			},
-			// kind: 0 < file, 1 > file, 2 >> file, 3 | cmd, 4 cmd |
-			open(ptr, len, kind) {
-				const name = text(ptr, len);
-				if (kind === 3) {
-					pipes.set(npipe, { cmd: name, chunks: [] });
-					return npipe++;
-				}
-				if (kind === 4) {
-					const r = sh(name);
-					pipes.set(npipe, { out: r.out, pos: 0, status: r.status });
-					return npipe++;
-				}
-				if (kind === 0 && (name === '-' || name === '/dev/stdin')) return 0;
-				try {
-					return fs.openSync(name, ['r', 'w', 'a'][kind]);
-				} catch {
-					return -1;
-				}
-			},
-			close(fd) {
-				const p = pipes.get(fd);
-				if (p) {
-					pipes.delete(fd);
-					if (!p.chunks) return p.status;
-					const r = sh(p.cmd, Buffer.concat(p.chunks));
-					if (r.out.length) write(1, r.out);
-					return r.status;
-				}
-				if (fd > 2) fs.closeSync(fd);
-				return 0;
-			},
-			system(ptr, len) {
-				const r = sh(text(ptr, len));
-				if (r.out.length) write(1, r.out);
-				return r.status;
-			},
-			env: () =>
-				put(Buffer.from(Object.entries(process.env).map(([k, v]) => `${k}=${v}\0`).join(''))),
+			read: (fd, ptr, len) => host.read(fd, bytes(ptr, len)),
+			open: (ptr, len, kind) => host.open(text(ptr, len), kind),
+			close: fd => host.close(fd),
+			system: (ptr, len) => host.system(text(ptr, len)),
+			env: () => put(host.env()),
 			fmod: (a, b) => a % b,
 			pow: Math.pow,
 			sin: Math.sin,

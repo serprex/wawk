@@ -6,6 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import load from '../wawk.js';
+import { nodehost } from '../hostio.js';
 
 const bless = process.argv.includes('--bless');
 let fails = 0;
@@ -24,7 +25,7 @@ const check = (name, f, got) => {
 
 const dir = new URL('../test/parse/', import.meta.url).pathname;
 let out = [];
-const w = await load((fd, bytes) => out.push(Buffer.from(bytes)));
+const w = await load(nodehost((fd, bytes) => out.push(Buffer.from(bytes))));
 for (const f of fs.readdirSync(dir).filter(f => f.endsWith('.awk')).sort()) {
 	out = [];
 	if (w.parse(fs.readFileSync(path.join(dir, f)))) w.dump();

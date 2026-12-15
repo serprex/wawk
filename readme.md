@@ -18,8 +18,10 @@ ninja                       # LC_ALL=C awk -f rt/make.awk rt/main.wa wawk.wasm
 ./scripts/bench.js          # time bench/*.awk & bench/private's benches in wawk & gawk
 ```
 
-[`wawk.js`](wawk.js) loads `wawk.wasm` in node, gives it the host functions & instantiates the program's module.
-[`main.js`](main.js) is the command line.
+[`wawk.js`](wawk.js) loads `wawk.wasm` in node or a browser, with a host that moves bytes, & instantiates the program's module.
+[`hostio.js`](hostio.js) is the host for node, [`main.js`](main.js) the command line.
+[`index.html`](index.html) & [`ui.js`](ui.js) run it in a browser, deployed to GitHub Pages by CI.
+To try it locally, serve this folder, e.g. `python3 -m http.server`.
 
 ## Layout
 

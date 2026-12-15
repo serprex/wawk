@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>wawk</title>
+<style>
+	body { font-family: sans-serif; max-width: 60rem; margin: 1rem auto; padding: 0 1rem; }
+	textarea, #out { box-sizing: border-box; width: 100%; font: 14px monospace; }
+	textarea { height: 12rem; }
+	#out { white-space: pre-wrap; border: 1px solid #888; padding: .5rem; min-height: 4rem; }
+	.err { color: #c00; }
+</style>
+</head>
+<body>
+<h1><a href="https://github.com/serprex/wawk">wawk</a></h1>
+<p>awk in WebAssembly. Needs a browser with WasmGC &amp; exception handling.</p>
+<label>program<br><textarea id="code" spellcheck="false">{ n[$1]++ } END { for (k in n) print k, n[k] }</textarea></label>
+<label>input<br><textarea id="input" spellcheck="false">a
+b
+a</textarea></label>
+<p><button id="run">run</button> <span id="status"></span></p>
+<div id="out">ui.js didn't load. Browsers only load modules over http,
+so serve this folder, e.g. python3 -m http.server</div>
+<script type="module" src="ui.js"></script>
+</body>
+</html>

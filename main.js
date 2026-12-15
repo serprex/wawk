@@ -3,6 +3,7 @@
 // --ast prints the syntax tree instead of running, --dump writes the program's module to a file
 import fs from 'node:fs';
 import load from './wawk.js';
+import { nodehost } from './hostio.js';
 
 const die = msg => {
 	console.error('wawk: ' + msg);
@@ -45,7 +46,7 @@ if (progs.length) src = Buffer.concat(progs.flatMap((p, i) => (i ? [Buffer.from(
 else if (args.length) src = Buffer.from(args.shift());
 else usage();
 
-const w = await load();
+const w = await load(nodehost());
 if (!w.parse(src)) process.exit(2);
 if (ast) {
 	w.dump();
