@@ -116,6 +116,7 @@ function setup(   i, n, a, al) {
 	op(a[0], 0, "", 252)
 	op("memory.copy", 10, "ZZ", 252)
 	op("memory.fill", 11, "Z", 252)
+	simd()
 	# not real ops: strlit TYPE "text" makes an array from a data segment of the text,
 	# typeidx TYPE & datalen DATA are i32.consts of a type's index & a data segment's length
 	OPB["strlit"] = ""; OPK["strlit"] = "TS"
@@ -123,11 +124,96 @@ function setup(   i, n, a, al) {
 	OPB["datalen"] = ""; OPK["datalen"] = "DL"
 }
 
-# Each name gets the next opcode from start, after the prefix byte if there is one
-function op(names, start, kind, prefix,   a, n, i) {
+# 0xfd: SIMD. LANES[op] is how many lanes the op's lane index picks from
+function simd(   a, al, n, i, s) {
+	s = "v128.load v128.load8x8_s v128.load8x8_u v128.load16x4_s v128.load16x4_u v128.load32x2_s v128.load32x2_u"
+	s = s " v128.load8_splat v128.load16_splat v128.load32_splat v128.load64_splat v128.store"
+	op(s, 0, "M", 253)
+	n = split(s, a, " ")
+	split("4 3 3 3 3 3 3 0 1 2 3 4", al, " ")
+	for (i = 1; i <= n; i++)
+		ALIGN[a[i]] = al[i] + 0
+	op("v128.const", 12, "V128", 253)
+	op("i8x16.shuffle", 13, "SHUF", 253)
+	op("i8x16.swizzle i8x16.splat i16x8.splat i32x4.splat i64x2.splat f32x4.splat f64x2.splat", 14, "", 253)
+	lanes("i8x16", "extract_lane_s extract_lane_u replace_lane", 21, 16)
+	lanes("i16x8", "extract_lane_s extract_lane_u replace_lane", 24, 8)
+	lanes("i32x4", "extract_lane replace_lane", 27, 4)
+	lanes("i64x2", "extract_lane replace_lane", 29, 2)
+	lanes("f32x4", "extract_lane replace_lane", 31, 4)
+	lanes("f64x2", "extract_lane replace_lane", 33, 2)
+	op(pre("i8x16", "eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u"), 35, "", 253)
+	op(pre("i16x8", "eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u"), 45, "", 253)
+	op(pre("i32x4", "eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u"), 55, "", 253)
+	op(pre("f32x4", "eq ne lt gt le ge"), 65, "", 253)
+	op(pre("f64x2", "eq ne lt gt le ge"), 71, "", 253)
+	op(pre("v128", "not and andnot or xor bitselect any_true"), 77, "", 253)
+	s = "v128.load8_lane v128.load16_lane v128.load32_lane v128.load64_lane"
+	s = s " v128.store8_lane v128.store16_lane v128.store32_lane v128.store64_lane"
+	op(s, 84, "ML", 253)
+	split(s, a, " ")
+	for (i = 1; i <= 8; i++) {
+		ALIGN[a[i]] = (i - 1) % 4
+		LANES[a[i]] = 16 / 2^((i - 1) % 4)
+	}
+	op("v128.load32_zero v128.load64_zero", 92, "M", 253)
+	ALIGN["v128.load32_zero"] = 2; ALIGN["v128.load64_zero"] = 3
+	op("f32x4.demote_f64x2_zero f64x2.promote_low_f32x4", 94, "", 253)
+	op(pre("i8x16", "abs neg popcnt all_true bitmask narrow_i16x8_s narrow_i16x8_u"), 96, "", 253)
+	op(pre("f32x4", "ceil floor trunc nearest"), 103, "", 253)
+	op(pre("i8x16", "shl shr_s shr_u add add_sat_s add_sat_u sub sub_sat_s sub_sat_u"), 107, "", 253)
+	op("f64x2.ceil f64x2.floor", 116, "", 253)
+	op(pre("i8x16", "min_s min_u max_s max_u"), 118, "", 253)
+	op("f64x2.trunc i8x16.avgr_u", 122, "", 253)
+	op(pre("i16x8", "extadd_pairwise_i8x16_s extadd_pairwise_i8x16_u"), 124, "", 253)
+	op(pre("i32x4", "extadd_pairwise_i16x8_s extadd_pairwise_i16x8_u"), 126, "", 253)
+	s = "abs neg q15mulr_sat_s all_true bitmask narrow_i32x4_s narrow_i32x4_u"
+	s = s " extend_low_i8x16_s extend_high_i8x16_s extend_low_i8x16_u extend_high_i8x16_u"
+	s = s " shl shr_s shr_u add add_sat_s add_sat_u sub sub_sat_s sub_sat_u"
+	op(pre("i16x8", s), 128, "", 253)
+	op("f64x2.nearest", 148, "", 253)
+	op(pre("i16x8", "mul min_s min_u max_s max_u"), 149, "", 253)
+	s = "avgr_u extmul_low_i8x16_s extmul_high_i8x16_s extmul_low_i8x16_u extmul_high_i8x16_u"
+	op(pre("i16x8", s), 155, "", 253)
+	op(pre("i32x4", "abs neg"), 160, "", 253)
+	op(pre("i32x4", "all_true bitmask"), 163, "", 253)
+	s = "extend_low_i16x8_s extend_high_i16x8_s extend_low_i16x8_u extend_high_i16x8_u shl shr_s shr_u add"
+	op(pre("i32x4", s), 167, "", 253)
+	op("i32x4.sub", 177, "", 253)
+	op(pre("i32x4", "mul min_s min_u max_s max_u dot_i16x8_s"), 181, "", 253)
+	s = "extmul_low_i16x8_s extmul_high_i16x8_s extmul_low_i16x8_u extmul_high_i16x8_u"
+	op(pre("i32x4", s), 188, "", 253)
+	op(pre("i64x2", "abs neg"), 192, "", 253)
+	op(pre("i64x2", "all_true bitmask"), 195, "", 253)
+	s = "extend_low_i32x4_s extend_high_i32x4_s extend_low_i32x4_u extend_high_i32x4_u shl shr_s shr_u add"
+	op(pre("i64x2", s), 199, "", 253)
+	op("i64x2.sub", 209, "", 253)
+	s = "mul eq ne lt_s gt_s le_s ge_s"
+	s = s " extmul_low_i32x4_s extmul_high_i32x4_s extmul_low_i32x4_u extmul_high_i32x4_u"
+	op(pre("i64x2", s), 213, "", 253)
+	op(pre("f32x4", "abs neg"), 224, "", 253)
+	op(pre("f32x4", "sqrt add sub mul div min max pmin pmax"), 227, "", 253)
+	op(pre("f64x2", "abs neg"), 236, "", 253)
+	op(pre("f64x2", "sqrt add sub mul div min max pmin pmax"), 239, "", 253)
+	s = "i32x4.trunc_sat_f32x4_s i32x4.trunc_sat_f32x4_u f32x4.convert_i32x4_s f32x4.convert_i32x4_u"
+	s = s " i32x4.trunc_sat_f64x2_s_zero i32x4.trunc_sat_f64x2_u_zero f64x2.convert_low_i32x4_s f64x2.convert_low_i32x4_u"
+	op(s, 248, "", 253)
+}
+function lanes(shape, names, start, n,   a, i) {
+	names = pre(shape, names)
+	op(names, start, "LN", 253)
+	for (i = split(names, a, " "); i >= 1; i--)
+		LANES[a[i]] = n
+}
+
+# Each name gets the next opcode from start, after the prefix byte if there is one.
+# After a prefix the opcode is a uleb, so 128 & up take 2 bytes
+function op(names, start, kind, prefix,   a, n, i, c) {
 	n = split(names, a, " ")
 	for (i = 1; i <= n; i++) {
-		OPB[a[i]] = (prefix == "" ? "" : prefix " ") (start + i - 1)
+		c = start + i - 1
+		if (prefix != "") c = prefix " " (c < 128 ? c : c % 128 + 128 " " int(c / 128))
+		OPB[a[i]] = c
 		OPK[a[i]] = kind
 	}
 }
@@ -184,8 +270,12 @@ function isstr(t) { return t ~ /^"/ }
 
 function ival(t,   neg, v, i, bs) {
 	if (t ~ /^'/) {
-		if (sbytes(t, bs) != 1) die("a char literal is one byte: " t)
-		return bs[1]
+		i = sbytes(t, bs)
+		if (i > 4) die("a char literal is at most 4 bytes: " t)
+		# the first byte is the lowest, as a load reads them
+		v = 0
+		while (i > 0) v = v * 256 + bs[i--]
+		return v
 	}
 	neg = 0
 	if (t ~ /^[-+]/) {
@@ -574,7 +664,15 @@ function passa(   t, i) {
 		else if (t == "func") declfunc()
 		else if (t == "import") declimport()
 		else if (t == "global") declglobal()
+		else if (t == "string") declstring()
 		else if (t == "data") decldata()
+		else if (t == "reserve") declreserve()
+		else if (t == "dataspan") {
+			if (SPANTO) die("only one dataspan")
+			SPANAT = ival(tk())
+			SPANTO = ival(tk())
+			if (SPANTO <= SPANAT) die("dataspan ends before it starts")
+		}
 		else if (t == "tag") decltag()
 		else if (t == "memory") {
 			MEMNAME = tk()
@@ -594,6 +692,52 @@ function passa(   t, i) {
 		FIDX[DFNAME[i]] = NIF + i - 1
 	for (i = 1; i <= NDG; i++)
 		GIDX[DGNAME[i]] = NIG + i - 1
+	place()
+	for (t in ADDR)
+		if (t in FIDX || t in GIDX) die(t " is both data & a func or global")
+}
+
+# Gives reserves & data without at= their addresses, one after another from dataspan's start,
+# & checks that nothing with an address overlaps
+function place(   i, j, at) {
+	at = SPANAT
+	for (i = 1; i <= NPL; i++) {
+		HERE = PLLOC[i]
+		if (PLD[i] >= 0) PLLEN[i] = DBN[PLD[i]]
+		if (PLAT[i] < 0) {
+			if (!SPANTO) die(PLNAME[i] " needs a dataspan to be put in")
+			# reserves start at a multiple of 8
+			if (PLD[i] < 0 && at % 8) at += 8 - at % 8
+			PLAT[i] = at
+			at += PLLEN[i]
+			if (at > SPANTO) die("no room in dataspan for " PLNAME[i])
+		}
+		ADDR[PLNAME[i]] = PLAT[i]
+		if (PLD[i] >= 0) DATAOFF[PLD[i]] = PLAT[i]
+	}
+	for (i = 2; i <= NPL; i++)
+		for (j = 1; j < i; j++)
+			if (PLAT[i] < PLAT[j] + PLLEN[j] && PLAT[j] < PLAT[i] + PLLEN[i]) {
+				HERE = PLLOC[i]
+				die(PLNAME[i] " overlaps " PLNAME[j])
+			}
+}
+# notes that name gets an address: at, or -1 to be given one. d is its data, or -1 for a reserve of len bytes
+function addplace(name, at, d, len) {
+	PLNAME[++NPL] = name
+	PLLOC[NPL] = HERE
+	PLAT[NPL] = at
+	PLD[NPL] = d
+	PLLEN[NPL] = len
+}
+# reserve NAME bytes: room in dataspan with no data in it
+function declreserve(   name, n) {
+	name = tk()
+	if (name in DATAIDX || name in RESERVED) die("data " name " declared twice")
+	RESERVED[name] = 1
+	n = ival(tk())
+	if (n < 1) die("reserve wants a size")
+	addplace(name, -1, -1, n)
 }
 
 function newname(name) {
@@ -787,6 +931,19 @@ function declglobal(   name, i) {
 	}
 }
 
+# string NAME TYPE "text": a global holding one array of the text's bytes
+function declstring(   name, i) {
+	name = tk()
+	newname(name)
+	i = ++NDG
+	DGNAME[i] = name
+	DGMUT[i] = 0
+	DGSTR[i] = tk()
+	DGTY[i] = "&" DGSTR[i]
+	DGSTART[i] = P
+	if (!isstr(tk())) die("string wants a text")
+}
+
 # tag NAME params: an exception tag
 function decltag(   name) {
 	name = tk()
@@ -797,14 +954,14 @@ function decltag(   name) {
 	if (TYNR[TGTY[NTG - 1]]) die("a tag has no results")
 }
 
-# data NAME [at=offset] items.., items being strings or bytes. Without at= it's passive
+# data NAME [at=offset] items.., items being strings or bytes. Without at= place picks its address
 function decldata(   name, i, n, t, bs, m, k) {
 	name = tk()
-	if (name in DATAIDX) die("data " name " declared twice")
+	if (name in DATAIDX || name in RESERVED) die("data " name " declared twice")
 	i = NDATA++
 	DATAIDX[name] = i
 	DATAOFF[i] = -1
-	if (peek() ~ /^at=/) DATAOFF[i] = ival(substr(tk(), 4))
+	addplace(name, peek() ~ /^at=/ ? ival(substr(tk(), 4)) : -1, i, 0)
 	n = 0
 	while (1) {
 		t = peek()
@@ -815,7 +972,7 @@ function decldata(   name, i, n, t, bs, m, k) {
 		} else if (isint(t)) {
 			P++
 			k = ival(t)
-			if (k < -128 || k > 255) die("not a byte: " t)
+			if (k < -128 || k > 255 || (t ~ /^'/ && sbytes(t, bs) != 1)) die("not a byte: " t)
 			DB[i, n++] = k < 0 ? k + 256 : k
 		} else break
 	}
@@ -1108,7 +1265,10 @@ function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, z, pv, incase, e
 			} else if (k == "TD") {
 				x = tk()
 				y = tk()
-				if (enc) { uleb(tyidx(x)); uleb(dataidx(y)) }
+				if (enc) {
+					if (y in ADDR) die("data " y " is in memory, use strlit")
+					uleb(tyidx(x)); uleb(dataidx(y))
+				}
 			} else if (k == "TI") {
 				x = tk()
 				if (enc) { b(65); sleb(tyidx(x)) }
@@ -1130,6 +1290,10 @@ function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, z, pv, incase, e
 			else if (k == "F32") fbytes(tk(), 4)
 			else if (k == "F64") fbytes(tk(), 8)
 			else if (k == "M") memarg(t)
+			else if (k == "ML") { memarg(t); lane(LANES[t]) }
+			else if (k == "LN") lane(LANES[t])
+			else if (k == "SHUF") { for (i = 0; i < 16; i++) lane(32) }
+			else if (k == "V128") v128const()
 			else if (k == "Z") b(0)
 			else if (k == "ZZ") { b(0); b(0) }
 			else if (k == "H") {
@@ -1148,8 +1312,8 @@ function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, z, pv, incase, e
 			} else die("bad op kind " k)
 			continue
 		}
-		# shorthands: 5 & 'c' are i32.const, 1.5 f64.const, x gets a local or global or calls a function,
-		# =x sets a local or global, :=x tees a local
+		# shorthands: 5 & 'c' are i32.const, 1.5 f64.const, x gets a local or global, calls a function
+		# or is data x's address, =x sets a local or global, :=x tees a local
 		if (isint(t)) { b(65); sleb(i32v(t)); continue }
 		if (isflt(t)) { b(68); fbytes(t, 8); continue }
 		if (t ~ /^:=[A-Za-z_]/) {
@@ -1171,6 +1335,8 @@ function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, z, pv, incase, e
 				if (t in LOCIDX) { b(32); uleb(LOCIDX[t]) }
 				else if (t in GIDX) { b(35); uleb(GIDX[t]) }
 				else if (t in FIDX) { b(16); uleb(FIDX[t]) }
+				else if (t in ADDR) { b(65); sleb(i32v(ADDR[t])) }
+				else if (t in DATAIDX) die("data " t " has no address")
 				else if (index(t, ".")) fields(t)
 				else die("unknown word " t)
 			}
@@ -1279,6 +1445,35 @@ function memarg(t,   al, off, x) {
 	uleb(off)
 }
 
+# a lane index, below n
+function lane(n,   x) {
+	x = ival(tk())
+	if (x < 0 || x >= n) die("lane " x " isn't in 0 to " n - 1)
+	b(x)
+}
+
+# v128.const SHAPE & a number for each lane, lane 0 first
+function v128const(   sh, n, nb, t, v, i, j, c) {
+	sh = tk()
+	if (sh !~ /^(i8x16|i16x8|i32x4|i64x2|f32x4|f64x2)$/) die("v128.const wants a shape, got " sh)
+	n = substr(sh, index(sh, "x") + 1) + 0
+	nb = 16 / n
+	for (i = 0; i < n; i++) {
+		t = tk()
+		if (sh ~ /^f/) { fbytes(t, nb); continue }
+		v = ival(t)
+		if (v < -2^(8 * nb - 1) || v >= 2^(8 * nb)) die("too big for " sh ": " t)
+		# awk numbers are doubles, so bigger ones may have been rounded
+		if (v > 2^53 || v < -2^53) die("i64x2 lanes stop at 2^53, use i32x4: " t)
+		for (j = 0; j < nb; j++) {
+			c = v % 256
+			if (c < 0) c += 256
+			b(c)
+			v = (v - c) / 256
+		}
+	}
+}
+
 # strlit TYPE "text": i32.const 0, i32.const length, array.new_data TYPE with a data segment
 # holding the text. The same text shares a segment
 function strlit(ty, s,   i, n, bs, k, sz) {
@@ -1295,11 +1490,23 @@ function strlit(ty, s,   i, n, bs, k, sz) {
 	k = tyidx(ty)
 	if (TYKIND[k] != "array") die("strlit wants an array type")
 	ty = TYF[k, 0]
-	sz = ty == "i8" ? 1 : ty == "i16" ? 2 : ty == "i32" || ty == "f32" ? 4 : 8
+	sz = ty == "i8" ? 1 : ty == "i16" ? 2 : ty == "i32" || ty == "f32" ? 4 : ty == "v128" ? 16 : 8
 	if (DBN[i] % sz) die("strlit text isn't a whole number of elements")
 	b(65); sleb(0)
 	b(65); sleb(DBN[i] / sz)
 	b(251); b(9); uleb(k); uleb(i)
+}
+
+# the start value of a string global: T[p]'s bytes & array.new_fixed, as array.new_data can't be used there
+function strconst(ty, p,   k, n, i, bs) {
+	HERE = TLOC[p]
+	k = tyidx(ty)
+	if (TYKIND[k] != "array" || TYF[k, 0] != "i8") die("string wants an array type of i8")
+	n = sbytes(T[p], bs)
+	if (n > 10000) die("string is too long")
+	for (i = 1; i <= n; i++) { b(65); sleb(bs[i]) }
+	b(251); b(8); uleb(k); uleb(n)
+	b(11)
 }
 
 function addlocal(nm, ty) {
@@ -1366,7 +1573,8 @@ function passb(   i, j) {
 	for (i = 1; i <= NDG; i++) {
 		vt(DGTY[i])
 		b(DGMUT[i])
-		if (DGSTART[i]) {
+		if (i in DGSTR) strconst(DGSTR[i], DGSTART[i])
+		else if (DGSTART[i]) {
 			delete LOCIDX
 			NLOC = 0
 			P = DGSTART[i]
@@ -1396,6 +1604,7 @@ function zeroinit(t,   i) {
 	else if (t == "i64") { b(66); b(0) }
 	else if (t == "f32") { b(67); for (i = 0; i < 4; i++) b(0) }
 	else if (t == "f64") { b(68); for (i = 0; i < 8; i++) b(0) }
+	else if (t == "v128") { b(253); b(12); for (i = 0; i < 16; i++) b(0) }
 	else if (t in SHORTREF) { b(208); b(SHORTREF[t]) }
 	else if (substr(t, 1, 1) == "?") { b(208); heap(substr(t, 2)) }
 	else die("global of type " t " needs = to start it")

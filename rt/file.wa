@@ -86,11 +86,11 @@ func oredir v:?eq t:i32
 	t T_PIPE i32.eq if
 		F_POUT =k
 	else
-		s strlit bytes "/dev/stdout" sameb s strlit bytes "-" sameb i32.or if
+		s s_stdout sameb s s_dash sameb i32.or if
 			sout ref.as_non_null useout
 			return
 		end
-		s strlit bytes "/dev/stderr" sameb if
+		s s_stderr sameb if
 			serr ref.as_non_null useout
 			return
 		end
@@ -180,11 +180,11 @@ func bfflush v:?eq has:i32 -> f64
 		strs i array.get strms ref.as_non_null sflush
 		0.0 return
 	end
-	s strlit bytes "/dev/stdout" sameb s strlit bytes "-" sameb i32.or if
+	s s_stdout sameb s s_dash sameb i32.or if
 		sout ref.as_non_null sflush
 		0.0 return
 	end
-	s strlit bytes "/dev/stderr" sameb if 0.0 return end
+	s s_stderr sameb if 0.0 return end
 	-1.0
 end
 

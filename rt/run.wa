@@ -45,13 +45,13 @@ func runinit
 	16 array.new_default vals =flds
 	16 array.new_default vals =sv
 	NSPEC array.new_default vals =specv
-	strlit bytes " " S_FS setspecstr
-	strlit bytes " " S_OFS setspecstr
-	strlit bytes "\n" S_ORS setspecstr
-	strlit bytes "\n" S_RS setspecstr
+	s_sp S_FS setspecstr
+	s_sp S_OFS setspecstr
+	s_nl S_ORS setspecstr
+	s_nl S_RS setspecstr
 	strlit bytes "\x1c" S_SUBSEP setspecstr
-	strlit bytes "%.6g" S_CONVFMT setspecstr
-	strlit bytes "%.6g" S_OFMT setspecstr
+	s_g6 S_CONVFMT setspecstr
+	s_g6 S_OFMT setspecstr
 	specv S_RSTART 0.0 mknum array.set vals
 	specv S_RLENGTH -1.0 mknum array.set vals
 	empty struct.new str =emptyv
@@ -400,7 +400,7 @@ func openinput -> i32
 			sawfile if 0 return end
 			1 =sawfile
 			# FILENAME is "-" for stdin, as in gawk
-			strlit bytes "-" 0 resetinput
+			s_dash 0 resetinput
 			1 return
 		end
 		argi f64.convert_i32_s mknum =k

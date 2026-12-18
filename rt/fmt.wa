@@ -685,7 +685,7 @@ func numfmt x:f64 k:i32 -> &bytes
 	fblen =at
 	infmt =o
 	o if
-		strlit bytes "%.6g" =f
+		s_g6 =f
 	else
 		1 =infmt
 		k specbytes =f

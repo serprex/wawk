@@ -87,6 +87,14 @@ macro is t { tok @t i32.eq }
 # write text
 macro say s { strlit bytes @s puts }
 
+# texts used often or in a few places
+string s_stdout bytes "/dev/stdout"
+string s_stderr bytes "/dev/stderr"
+string s_dash bytes "-"
+string s_sp bytes " "
+string s_nl bytes "\n"
+string s_g6 bytes "%.6g"
+
 # Special variables, in spectab's order
 enum {
 	S_NR S_NF S_FNR S_FS S_OFS S_ORS S_RS S_FILENAME S_SUBSEP S_RSTART S_RLENGTH S_CONVFMT S_OFMT S_ARGC S_RT

@@ -4,8 +4,7 @@ No C, no compiler toolchain: awk to build, a wasm engine to run.
 
 Objects are [WasmGC](https://github.com/WebAssembly/gc) structs & arrays. Linear memory only carries bytes between wasm & the host.
 
-It parses an awk program, compiles the tree to a wasm module, & runs that. Only part of awk works so far,
-see [plans/](plans/README.md):
+It parses an awk program, compiles the tree to a wasm module, & runs that.
 
 ```
 ninja                       # LC_ALL=C awk -f rt/make.awk rt/main.wa wawk.wasm
@@ -69,13 +68,21 @@ import func NAME "module" "field" params -> results
 import global NAME "module" "field" [mut] type
 import memory NAME "module" "field" min [max]
 global NAME [mut] type [= code.. end]
+string NAME type "text"
 tag NAME params
 memory NAME min [max]
 data NAME [at=offset] "text" or bytes..
+dataspan FROM TO
+reserve NAME size
 export NAME ["as"]
 start NAME
 header NAME { f1 f2 .. }
 ```
+
+`data` is put in memory when the module starts. Without `at=` it goes one after another, in the order it's
+declared, in the memory from FROM up to TO of `dataspan`. `reserve` sets aside size
+bytes there, from a multiple of 8, with nothing put in them. Two of these that overlap are an error, but
+addresses in consts aren't checked.
 
 `header` makes data for a module built at run time: `NAME_types` holds this module's types & `NAME_imports`
 an import section of f1 f2 .. from module "rt", so it can share our types & call those funcs.
@@ -90,13 +97,18 @@ signature are the same type. A super type comes before its sub types & is marked
 
 A global without `=` starts as 0 or null.
 
+`string` is a global holding an array of the text, `type` being an array of i8. It's made once, so use it for text
+needed often, & don't write to it. `strlit` makes a new array each time, but takes less room for long text.
+
 ### Code
 
 Instructions are written as in the text format, `local.get x`, `struct.get node next`, `br_if $done`, operands after the op.
 Ops with no `$label` use numbers for depth. On top of those:
 
-- `5` `-1` `0x10` `'a'` push an i32, `1.5` `1e22` an f64
-- `x` gets local or global x, or calls function x
+- `5` `-1` `0x10` `'a'` push an i32, `1.5` `1e22` an f64. `'ab'`, up to 4 bytes, is the number a load of
+  those bytes gives: `p i32.load16_u '--' i32.eq`
+- `x` gets local or global x, or calls function x, or pushes the address of reserve x, or of data x.
+  A local hides data of the same name, a global or function can't share its name
 - `x.f` gets field f of the struct in local or global x, by x's type. `x.f.g` goes on to field g of that, & so on
 - `=x` sets local or global x, `:=x` tees local x
 - `local x:i32 y:?node` declares locals, anywhere in a function
@@ -115,8 +127,12 @@ Ops with no `$label` use numbers for depth. On top of those:
 - `ref.cast &T` / `ref.cast ?T`, same for `ref.test`, `br_on_cast $l ?eq &T`
 - `select.t type` is typed select
 - loads & stores take `offset=N` `align=N`
+- SIMD ops are all there, except relaxed ones. `v128.const i8x16 ..` takes a number for each lane, shapes being
+  `i8x16 i16x8 i32x4 i64x2 f32x4 f64x2`. `i8x16.extract_lane_u 3`, `i8x16.shuffle` & 16 lanes,
+  `v128.load8_lane offset=N 3`. No shorthand for these: `0 i8x16.splat` is 16 zero bytes
 - `typeidx T` & `datalen D` push an i32 of a type's index & a data segment's length
-- `strlit T "text"` makes an array T (of bytes, or wider) from a data segment holding the text
+- `strlit T "text"` makes an array T (of bytes, or wider) from a data segment holding the text.
+  To name the text use a const: `const HI "hi"`, then `strlit bytes HI`
 
 The module gets a name section with function, local, type, global, field & tag names, so engine errors &
 stack traces read in the source's names.
