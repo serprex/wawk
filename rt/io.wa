@@ -15,7 +15,7 @@ global sout mut ?strm
 global serr mut ?strm
 
 func mkout name:?bytes kind:i32 fd:i32 -> &strm
-	name kind fd 4096 array.new_default bytes 0 0 0 0 struct.new strm
+	name kind fd 4096 array.new_default bytes 0 0 0 0 ref.null ints -1 0 struct.new strm
 end
 
 # writes go to s from now on. stderr is written out each time it's left
@@ -189,10 +189,16 @@ end
 
 # n bytes from memory at 0
 func frommem n:i32 -> &bytes
-	local i:i32 r:&bytes
+	local r:&bytes
 	n array.new_default bytes =r
-	for i n do
-		r i i i32.load8_u array.set bytes
-	end
+	r 0 n loadmem
 	r
+end
+
+# copies n bytes from the start of memory into b, from index at
+func loadmem b:&bytes at:i32 n:i32
+	local i:i32
+	for i n do
+		b at i i32.add i i32.load8_u array.set bytes
+	end
 end

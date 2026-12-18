@@ -1075,8 +1075,23 @@ func dexec r:&rx d:&dfa s:&bytes from:i32 len:i32 bol:i32 -> i32
 				end
 				-2 t i32.sub =t
 			end
+			fin i32.eqz if
+				inc pos
+				# skip the bytes that keep us in this state. No starts move at these, & what the
+				# state's flags say to note is only needed for where we stop
+				t st i32.eq if
+					st ncol i32.mul =i
+					loop $f
+						pos len i32.lt_s if
+							tr i cls s pos array.get_u bytes array.get_u bytes i32.add array.get ints st i32.eq if
+								inc pos
+								br $f
+							end
+						end
+					end
+				end
+			end
 			t =st
-			fin i32.eqz if inc pos end
 			br $l
 		end
 	end

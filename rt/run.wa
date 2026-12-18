@@ -482,6 +482,55 @@ func readrec s:&strm -> ?bytes
 	r
 end
 
+# marks where sep is in the chunk of n bytes just read to 0 in memory, 32 bytes at a time.
+# The last bits can be for bytes past n
+func marksep s:&strm n:i32 sep:i32
+	local v:v128 i:i32 m:?ints
+	s.marks =m
+	m ref.is_null if
+		128 array.new_default ints =m
+		s m struct.set strm marks
+	end
+	sep i8x16.splat =v
+	while i n i32.lt_s do
+		m i 5 i32.shr_u
+		i v128.load v i8x16.eq i8x16.bitmask
+		i 16 i32.add v128.load v i8x16.eq i8x16.bitmask 16 i32.shl i32.or
+		array.set ints
+		i 32 i32.add =i
+	end
+	s sep struct.set strm msep
+end
+
+# where the first sep is in s's buffer from i on, or its length
+func findsep s:&strm i:i32 sep:i32 -> i32
+	local buf:&bytes len:i32 at:i32 k:i32 m:i32
+	s.buf =buf
+	s.len =len
+	# bytes before the chunk have no marks, nor does any byte when RS has changed since
+	len =at
+	s.msep sep i32.eq if
+		s.mat at i32.lt_s if s.mat =at end
+	end
+	while i at i32.lt_s do
+		buf i array.get_u bytes sep i32.eq if i return end
+		inc i
+	end
+	i len i32.ge_s if len return end
+	i at i32.sub =k
+	# the first word without the bits before i
+	s.marks k 5 i32.shr_u array.get ints -1 k i32.shl i32.and =m
+	k -32 i32.and =k
+	while m i32.eqz do
+		k 32 i32.add =k
+		at k i32.add len i32.ge_s if len return end
+		s.marks k 5 i32.shr_u array.get ints =m
+	end
+	at k i32.add m i32.ctz i32.add =i
+	i len i32.lt_s if i return end
+	len
+end
+
 func readch s:&strm sep:i32 -> ?bytes
 	local i:i32 buf:&bytes pos:i32 len:i32
 	s.buf =buf
@@ -489,17 +538,14 @@ func readch s:&strm sep:i32 -> ?bytes
 	s.len =len
 	pos =i
 	loop $l
+		s i sep findsep =i
 		i len i32.lt_s if
-			buf i array.get_u bytes sep i32.eq if
-				s i 1 i32.add struct.set strm pos
-				specv S_RT specv S_RS array.get vals array.set vals
-				buf pos i pos i32.sub slice return
-			end
-			inc i
-			br $l
+			s i 1 i32.add struct.set strm pos
+			specv S_RT specv S_RS array.get vals array.set vals
+			buf pos i pos i32.sub slice return
 		end
 		s.eof i32.eqz if
-			i s fillin i32.sub =i
+			i s sep fillin i32.sub =i
 			s.buf =buf
 			s.pos =pos
 			s.len =len
@@ -572,7 +618,7 @@ func readrx s:&strm r:&rx -> ?bytes
 			end
 		end
 		s.eof i32.eqz if
-			s fillin drop
+			s -1 fillin drop
 			br $l
 		end
 		pos len i32.ge_s if ref.null bytes return end
@@ -589,7 +635,7 @@ func peekat s:&strm i:i32 -> i32
 		s.pos i i32.add =at
 		at s.len i32.lt_s if s.buf at array.get_u bytes return end
 		s.eof i32.eqz if
-			s fillin drop
+			s -1 fillin drop
 			br $l
 		end
 	end
@@ -606,14 +652,16 @@ func recout s:&strm k:i32 j:i32 -> &bytes
 	buf pos k slice
 end
 
-# moves s's unused bytes to the start of its buffer & reads more after them. Gives how far they moved
-func fillin s:&strm -> i32
+# moves s's unused bytes to the start of its buffer & reads more after them. Gives how far they moved.
+# sep is the byte to mark in what's read, -1 for none
+func fillin s:&strm sep:i32 -> i32
 	local sh:i32 n:i32 len:i32 buf:&bytes
 	s.pos =sh
 	s.buf =buf
 	s.len sh i32.sub =len
 	buf 0 buf sh len array.copy bytes bytes
 	s 0 struct.set strm pos
+	s -1 struct.set strm msep
 	len 4096 i32.add buf array.len i32.gt_s if
 		buf len grow =buf
 		s buf struct.set strm buf
@@ -624,7 +672,11 @@ func fillin s:&strm -> i32
 		s 1 struct.set strm eof
 		sh return
 	end
-	buf len n frommem 0 n array.copy bytes bytes
+	sep 0 i32.ge_s if
+		s n sep marksep
+		s len struct.set strm mat
+	end
+	buf len n loadmem
 	s len n i32.add struct.set strm len
 	sh
 end

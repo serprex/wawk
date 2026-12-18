@@ -33,7 +33,9 @@ type blist array mut ?bytes
 type ints array mut i32
 # a file or command opened for getline or print, see file.wa. buf is the output buffer, or the input
 # with bytes pos..len read but not used yet. seen is set once a record has been read from it
-type strm struct { name:?bytes kind:i32 mut fd:i32 mut buf:&bytes mut len:i32 mut pos:i32 mut eof:i32 mut seen:i32 }
+# marks has a bit per byte of the last chunk read, set where it's msep, with the chunk at mat in buf.
+# msep is -1 when there are no marks
+type strm struct { name:?bytes kind:i32 mut fd:i32 mut buf:&bytes mut len:i32 mut pos:i32 mut eof:i32 mut seen:i32 mut marks:?ints mut msep:i32 mut mat:i32 }
 type strms array mut ?strm
 # kinds of strm: < file, > file, >> file, | cmd, cmd |. The host's open takes the same numbers
 enum { F_IN F_OUT F_APP F_POUT F_PIN }
