@@ -302,6 +302,58 @@ function i32v(t,   v) {
 	return v
 }
 
+# An i64 literal as 2 halves, I64HI & I64LO, each 0 to 2^32-1. Awk numbers are doubles, exact only to 2^53.
+# Literals above 2^63 wrap round, as i32v's do
+function i64v(t,   s, neg, base, i, d) {
+	s = t
+	neg = 0
+	I64HI = I64LO = 0
+	if (s ~ /^'/) I64LO = ival(s)
+	else {
+		if (s ~ /^[-+]/) {
+			neg = substr(s, 1, 1) == "-"
+			s = substr(s, 2)
+		}
+		gsub(/_/, "", s)
+		base = 10
+		if (s ~ /^0[xX][0-9a-fA-F]+$/) {
+			base = 16
+			s = tolower(substr(s, 3))
+		} else if (s !~ /^[0-9]+$/) die("bad integer " t)
+		for (i = 1; i <= length(s); i++) {
+			I64LO = I64LO * base + index("0123456789abcdef", substr(s, i, 1)) - 1
+			d = int(I64LO / 2^32)
+			I64LO -= d * 2^32
+			I64HI = I64HI * base + d
+			if (I64HI >= 2^32) die("too big for i64: " t)
+		}
+	}
+	if (neg) {
+		if (I64HI > 2^31 || (I64HI == 2^31 && I64LO > 0)) die("too big for i64: " t)
+		I64LO = 2^32 - I64LO
+		I64HI = 2^32 - 1 - I64HI
+		if (I64LO == 2^32) {
+			I64LO = 0
+			I64HI = (I64HI + 1) % 2^32
+		}
+	}
+}
+function sleb64(t,   hi, lo, c, d, done) {
+	i64v(t)
+	lo = I64LO
+	hi = I64HI
+	if (hi >= 2^31) hi -= 2^32
+	do {
+		c = lo % 128
+		d = hi % 128
+		if (d < 0) d += 128
+		lo = (lo - c) / 128 + d * 2^25
+		hi = (hi - d) / 128
+		done = (hi == 0 && lo == 0 && c < 64) || (hi == -1 && lo == 2^32 - 1 && c >= 64)
+		b(done ? c : c + 128)
+	} while (!done)
+}
+
 # Bytes of a quoted token ("text" or 'c') into out[1..n], returns n
 function sbytes(tok, out,   s, n, i, L, c, d) {
 	s = substr(tok, 2, length(tok) - 2)
@@ -1286,7 +1338,7 @@ function body(enc,   t, d, lbl, els, kd, k, ops, n, i, a, x, y, z, pv, incase, e
 				x = tk()
 				if (enc) uleb(globalidx(x))
 			} else if (k == "I32") sleb(i32v(tk()))
-			else if (k == "I64") sleb(ival(tk()))
+			else if (k == "I64") sleb64(tk())
 			else if (k == "F32") fbytes(tk(), 4)
 			else if (k == "F64") fbytes(tk(), 8)
 			else if (k == "M") memarg(t)
@@ -1461,10 +1513,14 @@ function v128const(   sh, n, nb, t, v, i, j, c) {
 	for (i = 0; i < n; i++) {
 		t = tk()
 		if (sh ~ /^f/) { fbytes(t, nb); continue }
+		if (nb == 8) {
+			i64v(t)
+			for (j = 0; j < 4; j++) b(int(I64LO / 256^j) % 256)
+			for (j = 0; j < 4; j++) b(int(I64HI / 256^j) % 256)
+			continue
+		}
 		v = ival(t)
 		if (v < -2^(8 * nb - 1) || v >= 2^(8 * nb)) die("too big for " sh ": " t)
-		# awk numbers are doubles, so bigger ones may have been rounded
-		if (v > 2^53 || v < -2^53) die("i64x2 lanes stop at 2^53, use i32x4: " t)
 		for (j = 0; j < nb; j++) {
 			c = v % 256
 			if (c < 0) c += 256
