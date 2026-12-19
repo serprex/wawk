@@ -1734,7 +1734,7 @@ function assemble(   i, k, n) {
 		uleb(3)
 		b(0)
 		uleb(n)
-		for (k in REFD) uleb(k)
+		for (k = 0; k < NIF + NDF; k++) if (k in REFD) uleb(k)
 		section(9)
 	}
 	if (HDRN != "") {
