@@ -8,6 +8,7 @@ It parses an awk program, compiles the tree to a wasm module, & runs that.
 
 ```
 ninja                       # LC_ALL=C awk -f rt/make.awk rt/main.wa wawk.wasm
+rt/make.awk a.wa b.wa       # assemble each to its own module, a.wasm & b.wasm
 ./main.js 'NR > 1 { s += $2 } END { print s }' file
 ./main.js --ast 'NR > 1 { print $1 }'
 ./scripts/test.js           # test/parse & test/run, --bless to write what they expect

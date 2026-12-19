@@ -1,28 +1,64 @@
+#!/usr/bin/env -S LC_ALL=C awk -f
 # Macro assembler for WebAssembly (with GC), written in awk.
-# usage: LC_ALL=C awk -f rt/make.awk in.wa out.wasm
-# Also writes out.wasm.d, a make style depfile of the files read. See readme.md for the source language.
+# usage: rt/make.awk a.wa [a.wasm] b.wa [b.wasm] ..
+# Each .wa makes its own module, named after it unless another name follows, which can be any that doesn't end in .wa.
+# Also writes a.wasm.d, a make style depfile of the files read. See readme.md for the source language.
 #
 # Steps: tokenize & expand macros into T[1..NT], pass A reads declarations & skips over code,
 # pass B encodes code once every name is known, then sections are put together & written.
 # Bytes go into buffers: BUF[name, i] with BL[name] bytes. CB is the buffer being written.
 
 BEGIN {
-	if (ARGC != 3) {
-		print "usage: LC_ALL=C awk -f rt/make.awk in.wa out.wasm" > "/dev/stderr"
-		exit 2
+	for (ARG = 1; ARG < ARGC; ARG++) {
+		if (ARGV[ARG] ~ /\.wa$/) OUTS[ARG] = ARGV[ARG] "sm"
+		else if ((ARG - 1) in OUTS) OUTS[ARG - 1] = ARGV[ARG]
+		else usage()
 	}
+	if (ARGC < 2) usage()
 	if (ENVIRON["LC_ALL"] != "C") {
 		print "make.awk: run with LC_ALL=C, so bytes are written as is" > "/dev/stderr"
 		exit 2
 	}
 	setup()
-	include(ARGV[1], "")
+	for (ARG = 1; ARG < ARGC; ARG++)
+		if (ARG in OUTS) make(ARGV[ARG], OUTS[ARG])
+	exit 0
+}
+
+function usage() {
+	print "usage: make.awk a.wa [a.wasm] b.wa [b.wasm] .." > "/dev/stderr"
+	exit 2
+}
+
+function make(src, out) {
+	reset()
+	include(src, "")
 	expand()
 	passa()
 	passb()
 	assemble()
-	writeout(ARGV[2])
-	exit 0
+	writeout(out)
+}
+
+# Forget the last module. Globals that hold anything about a module must be cleared here,
+# only setup's tables are kept
+function reset() {
+	HERE = CB = MEMNAME = MEMMOD = MEMFLD = STARTNAME = HDRN = ""
+	NP = NT = P = NDEPS = NEXPAND = UNIQ = 0
+	NIF = NIG = NDF = NDG = NTY = NTG = NDATA = NEXP = NPL = 0
+	NSIGP = NLOC = NPARAM = SPANAT = SPANTO = 0
+	HDRT = HDRI = HDRNTY = HDRBUILT = 0
+	MEMIMP = MEMMIN = MEMMAX = 0
+	delete BUF; delete BL; delete PS; delete PL; delete T; delete TLOC; delete INCLUDED; delete DEPS
+	delete CONST; delete MACN; delete MACP; delete MACB; delete MACNB; delete NAMES; delete RESERVED
+	delete TYNAME; delete TYKIND; delete TYIDX; delete TYNF; delete TYNP; delete TYNR; delete TYOPEN; delete TYSUP
+	delete TYP; delete TYR; delete TYF; delete TYFM; delete TYFN; delete FIELDIX; delete SIGIDX; delete SIGPN
+	delete FIDX; delete GIDX; delete TGIDX; delete TGNAME; delete TGTY; delete REFD
+	delete IFNAME; delete IFMOD; delete IFFLD; delete IFTY; delete IGNAME; delete IGMOD; delete IGFLD; delete IGMUT; delete IGTY
+	delete DFNAME; delete DFPN; delete DFSTART; delete DFTY; delete FLN; delete FLNM; delete LOCIDX; delete LOCNM; delete LOCTY
+	delete DGNAME; delete DGMUT; delete DGSTART; delete DGSTR; delete DGTY
+	delete ADDR; delete DATAIDX; delete DATAOFF; delete DB; delete DBN; delete LITSEG; delete PLNAME; delete PLLOC; delete PLAT; delete PLD; delete PLLEN
+	delete EXPREF; delete EXPAT; delete EXPNAME; delete HDRF; delete SWG
 }
 
 function die(msg) {
@@ -33,7 +69,6 @@ function die(msg) {
 # Tables
 
 function setup(   i, n, a, al) {
-	NIF = 0; NIG = 0
 	for (i = 1; i < 256; i++)
 		ORD[sprintf("%c", i)] = i
 	NUMVT["i32"] = 127; NUMVT["i64"] = 126; NUMVT["f32"] = 125; NUMVT["f64"] = 124; NUMVT["v128"] = 123
